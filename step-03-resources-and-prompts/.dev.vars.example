@@ -1,0 +1,3 @@
+# No secrets are required for Step 03.
+# Reuse your NOTES KV namespace ID from Step 02 (or create one with `npx wrangler kv namespace create NOTES`)
+# and paste it into wrangler.jsonc.
