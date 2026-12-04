@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-07",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-03",
+  "observability": {
+    "enabled": true
+  },
+  "kv_namespaces": [
+    {
+      "binding": "SETTINGS",
+      "id": "2f8b120a56874ed199c2ca702e422757"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "AUTH_DB",
+      "database_name": "learn-mcp-auth",
+      "database_id": "bc24691f-4cf6-4fca-8913-185687e83b98",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "00af0ddb32494fb0804ec1cf1b480f92",
+      "localConnectionString": "postgresql://stockroom_app:local@localhost:5432/neondb"
+    },
+    {
+      "binding": "HYPERDRIVE_ENTERPRISE",
+      "id": "fd72b2b133d54993b8ac735ee54c6213",
+      "localConnectionString": "postgresql://stockroom_app:local@localhost:5432/neondb_enterprise"
+    }
+  ]
+}
