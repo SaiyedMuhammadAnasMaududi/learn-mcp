@@ -1,4 +1,4 @@
-Live `/mcp` URL: https://learn-mcp-step-01.<your-subdomain>.workers.dev/mcp
+Live `/mcp` URL: https://learn-mcp-step-01.anas-fde.workers.dev/mcp
 
 > **Done when:** `greet` and `get_time` are deployed on Cloudflare Workers (`learn-mcp-step-01`), pass all local Vitest Workers runtime checks, and respond to tool calls from both Claude and ChatGPT.
 
@@ -27,3 +27,14 @@ If `McpServer` were created once at module level and shared across requests:
 - `npm run typecheck` passed (`wrangler types && tsc`).
 - `npm test` passed (`3/3` tests in `test/index.test.ts`, including 20 concurrent `tools/call` requests to `greet`).
 - Next: deploy with `npx wrangler login` and `npm run deploy`, test in Claude and ChatGPT, replace the placeholder URL at the top of this file with your live URL, add `claude.png` and `chatgpt.png`, then commit and tag `step-01-done` in GitHub Desktop.
+
+## Status (prepared 2026-12-04)
+
+- **Tests:** `npm test`: 3 passed; `tsc --noEmit` clean. Dependencies are pinned to exact versions.
+- **Live:** `https://learn-mcp-step-01.anas-fde.workers.dev/mcp` (`/health` returns 200).
+
+### Still to do by you
+
+- [x] Connect the URL above in Claude and in ChatGPT (no auth) and save `claude.png` and `chatgpt.png` in this folder, showing the model calling `greet`.
+  - Screenshots added 2026-12-04: Claude and ChatGPT both call `greet` and `get_time` (Asia/Karachi).
+- [ ] Commit this step in GitHub Desktop, tag `step-01-done`, push.
