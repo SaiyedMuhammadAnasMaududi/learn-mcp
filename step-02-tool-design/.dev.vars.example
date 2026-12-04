@@ -1,0 +1,4 @@
+# No secrets are required for Step 02.
+# Create your KV namespace with:
+#   npx wrangler kv namespace create NOTES
+# Then paste the returned id into wrangler.jsonc.
