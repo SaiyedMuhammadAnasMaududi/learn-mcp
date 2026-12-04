@@ -1,0 +1,19 @@
+[
+  { "id": 1, "prompt": "What's running low in the warehouse?", "expectedTool": "list_stock_levels", "expectedWidget": "ui://stockroom-inventory/stock-table.html" },
+  { "id": 2, "prompt": "Show me all our stock levels", "expectedTool": "list_stock_levels", "expectedWidget": "ui://stockroom-inventory/stock-table.html" },
+  { "id": 3, "prompt": "How is our inventory doing overall?", "expectedTool": "get_inventory_dashboard", "expectedWidget": "ui://stockroom-inventory/kpi-dashboard.html" },
+  { "id": 4, "prompt": "How much is our stock worth right now?", "expectedTool": "get_inventory_dashboard", "expectedWidget": "ui://stockroom-inventory/kpi-dashboard.html" },
+  { "id": 5, "prompt": "Who are our suppliers?", "expectedTool": "list_suppliers" },
+  { "id": 6, "prompt": "Which supplier has the shortest lead time?", "expectedTool": "list_suppliers" },
+  { "id": 7, "prompt": "Show me purchase order PO-1A2B3C4D", "expectedTool": "get_purchase_order", "expectedWidget": "ui://stockroom-inventory/po-card.html" },
+  { "id": 8, "prompt": "Open a form so I can reorder something", "expectedTool": "open_reorder_form", "expectedWidget": "ui://stockroom-inventory/reorder-form.html" },
+  { "id": 9, "prompt": "Order 50 units of prod-rice from sup-1", "expectedTool": "create_purchase_order" },
+  { "id": 10, "prompt": "Approve purchase order PO-1A2B3C4D", "expectedTool": "approve_purchase_order" },
+  { "id": 11, "prompt": "The delivery for PO-1A2B3C4D just arrived", "expectedTool": "receive_purchase_order" },
+  { "id": 12, "prompt": "We sold 3 units of prod-rice today", "expectedTool": "record_stock_movement" },
+  { "id": 13, "prompt": "Count correction: we have 2 fewer prod-oil than the system says", "expectedTool": "record_stock_movement" },
+  { "id": 14, "prompt": "Add 20 units of prod-oil from sup-1 to my PO draft", "expectedTool": "add_po_draft_item" },
+  { "id": 15, "prompt": "What's in my purchase order draft?", "expectedTool": "view_po_draft" },
+  { "id": 16, "prompt": "Send my PO draft for approval", "expectedTool": "submit_po_draft" },
+  { "id": 17, "prompt": "Throw away my PO draft", "expectedTool": "clear_po_draft" }
+]

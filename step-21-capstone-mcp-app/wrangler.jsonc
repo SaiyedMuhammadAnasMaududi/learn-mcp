@@ -1,0 +1,49 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-21",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-03",
+  "observability": {
+    "enabled": true
+  },
+  "kv_namespaces": [
+    {
+      "binding": "SETTINGS",
+      "id": "2f8b120a56874ed199c2ca702e422757"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "AUTH_DB",
+      "database_name": "learn-mcp-auth",
+      "database_id": "bc24691f-4cf6-4fca-8913-185687e83b98",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "381ed256e0f64529a532784be2aaaece",
+      "localConnectionString": "postgresql://stockroom_app:local@localhost:5432/neondb_inventory"
+    },
+    {
+      "binding": "HYPERDRIVE_ENTERPRISE",
+      "id": "381ed256e0f64529a532784be2aaaece",
+      "localConnectionString": "postgresql://stockroom_app:local@localhost:5432/neondb_inventory_ent"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "INVENTORY_DRAFTS",
+        "class_name": "InventoryDraftState"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["InventoryDraftState"]
+    }
+  ]
+}
