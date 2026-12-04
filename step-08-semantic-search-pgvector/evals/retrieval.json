@@ -1,0 +1,15 @@
+[
+  { "orgId": "org-shared", "query": "maximum discount new customer", "expectedDocument": "Discount Policy", "expectedLine": 1, "abstain": false },
+  { "orgId": "org-shared", "query": "return opened food items", "expectedDocument": "Returns Policy", "expectedLine": 1, "abstain": false },
+  { "orgId": "org-shared", "query": "credit terms net days", "expectedDocument": "Credit Policy", "expectedLine": 1, "abstain": false },
+  { "orgId": "org-shared", "query": "bulk order free delivery", "expectedDocument": "Discount Policy", "expectedLine": 2, "abstain": false },
+  { "orgId": "org-shared", "query": "damaged goods replacement", "expectedDocument": "Returns Policy", "expectedLine": 2, "abstain": false },
+  { "orgId": "org-shared", "query": "employee parental leave policy", "abstain": true },
+
+  { "orgId": "org-ent", "query": "maximum discount new customer", "expectedDocument": "Enterprise Discount Policy", "expectedLine": 1, "abstain": false },
+  { "orgId": "org-ent", "query": "return opened cold storage items", "expectedDocument": "Enterprise Returns Policy", "expectedLine": 1, "abstain": false },
+  { "orgId": "org-ent", "query": "credit terms enterprise", "expectedDocument": "Enterprise Credit Policy", "expectedLine": 1, "abstain": false },
+  { "orgId": "org-ent", "query": "volume rebate tier", "expectedDocument": "Enterprise Discount Policy", "expectedLine": 2, "abstain": false },
+  { "orgId": "org-ent", "query": "cold chain recall window", "expectedDocument": "Enterprise Returns Policy", "expectedLine": 2, "abstain": false },
+  { "orgId": "org-ent", "query": "office parking permit rules", "abstain": true }
+]
