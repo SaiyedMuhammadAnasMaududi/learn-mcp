@@ -5,6 +5,7 @@ import {
   type WorkflowStep,
 } from "cloudflare:workers";
 import { z } from "zod";
+import { confirmAction, confirmationInput } from "./confirm.js";
 import { forTenant, resolveTenantDb } from "./db.js";
 import { verifyUserStillAuthorized } from "./imports.js";
 import {
@@ -36,6 +37,8 @@ export interface StoredReportMeta {
   orgId: string;
   year: number;
   status: string;
+  /** Missing on reports started before this field existed. */
+  requestedBy?: string;
   summary?: ReportSummary;
 }
 
@@ -83,6 +86,7 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
         reportId,
         orgId: envelope.orgId,
         year,
+        requestedBy: envelope.userId,
         status: "waiting_approval",
         summary,
       };
@@ -118,6 +122,7 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
         reportId,
         orgId: envelope.orgId,
         year,
+        requestedBy: envelope.userId,
         status: "published",
         summary,
       };
@@ -166,6 +171,7 @@ export function registerWorkflowTools(
         reportId: instance.id,
         orgId: tenant.orgId,
         year,
+        requestedBy: tenant.userId,
         status: "running",
       };
       await env.SETTINGS.put(
@@ -245,18 +251,19 @@ export function registerWorkflowTools(
     {
       title: "Approve Sales Report (Admin Only)",
       description:
-        "Send the approval event so a waiting SalesReportWorkflow publishes the report. Requires 'admin' or 'owner'.",
+        "Send the approval event so a waiting SalesReportWorkflow publishes the report. Publishing can't be undone. Requires 'admin' or 'owner'. The user must confirm.",
       inputSchema: z.object({
         runId: z.string().trim().min(1).max(64),
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: false,
       },
     },
-    async ({ runId }) => {
+    async ({ runId, ...confirmation }, ctx) => {
       if (tenant.role !== "admin" && tenant.role !== "owner") {
         return {
           isError: true,
@@ -284,6 +291,29 @@ export function registerWorkflowTools(
           ],
         };
       }
+
+      if (meta.status !== "waiting_approval" || !meta.summary) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Report ${runId} is not ready to approve (status: ${meta.status}). If it was started in the last minute, try again shortly.`,
+            },
+          ],
+        };
+      }
+
+      const { order_count: orders, revenue_cents: revenue } = meta.summary;
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "approve_report",
+        // Includes the figures, so the approval covers exactly what the user saw.
+        args: { runId, year: meta.year, orders, revenue },
+        summary: `This publishes sales report ${runId} for ${meta.year}: ${orders} order(s), revenue ${(revenue / 100).toFixed(2)}. It can't be undone.`,
+        typeToConfirm: runId,
+        ...confirmation,
+      });
+      if (!check.confirmed) return check.result;
 
       const instance = await env.SALES_REPORT_WORKFLOW.get(runId);
       await instance.sendEvent({

@@ -24,6 +24,8 @@ export default defineConfig({
     env: {
       // Set with `cf workers secrets update`; .dev.vars supplies it locally.
       BETTER_AUTH_SECRET: bindings.secret(),
+      // HMAC key that seals confirmations (src/confirm.ts). At least 32 bytes.
+      CONFIRMATION_KEY: bindings.secret(),
       AUTH_DB: bindings.d1({
         name: "learn-mcp-step-16-v2-auth",
         id: "90f358fa-5505-45bc-952f-814c0def408f",

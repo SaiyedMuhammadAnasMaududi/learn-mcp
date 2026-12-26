@@ -1,7 +1,7 @@
 # Threat model: Stockroom MCP server (step 16)
 
 **Scope:** the `learn-mcp-step-16-v2` Worker and the stores it uses. **Reviewed:** 2026-12-26, before any hardening.
-**Status:** R2 is fixed and R1 is partly fixed (prompt 3). The rest are open: prompts 4 to 6 fix them, and prompt 7 adds each fix and the test that proves it. The findings below describe the server as first reviewed.
+**Status:** R2 (prompt 3) and R5 (prompt 4) are fixed, and R1 is partly fixed (prompt 3). The rest are open: prompts 5 and 6 fix them, and prompt 7 adds each fix and the test that proves it. The findings below describe the server as first reviewed.
 
 How each finding was checked:
 
@@ -118,6 +118,14 @@ The tier is read from the organization's `metadata`, and Better Auth's public `/
 - `add_policy_document`, `update_company_playbook` and `update_company_settings` overwrite data but say `destructiveHint: false`.
 
 **Direction:** sealed `requestState` bound to company, user, tool, arguments and expiry, plus a two-call fallback. Protect owners and the last admin.
+
+**After prompt 4:** done, and tested in `tests/confirm.test.ts`. Every confirmation lasts 5 minutes, works once, and is bound to the company, user, tool and arguments (`confirmationBinding` in `src/confirm.ts`). Only an owner can remove an owner, the last admin can't be removed, and only the requester or an admin can cancel a report.
+
+Left over:
+
+- In the two-call fallback, the server can't tell whether the person or the model typed the word. The host's own approval prompt is the second line of defence.
+- A client that supports forms could still answer one itself. Confirmations protect against mistakes and a tricked model, not against a malicious client that the user approved (R1).
+- `create_order` and `submit_draft` add one order without a typed confirmation, and no tool can cancel an order. `update_company_settings` is easily set back, so it doesn't ask either.
 
 ### R6. Prompt injection through stored text
 

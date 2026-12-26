@@ -91,6 +91,30 @@ export async function findProducts(
   }));
 }
 
+/** Titles that differ only in case or punctuation are the same document. */
+function policyDocumentId(title: string): string {
+  return `doc-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+}
+
+/** The document that adding this title would replace, if there is one. */
+export async function findPolicyDocument(
+  db: TenantDbExecutor,
+  orgId: string,
+  title: string,
+): Promise<{ title: string; passageCount: number } | null> {
+  const [row] = await forTenant(db, orgId, async (tx) =>
+    tx.query(
+      `SELECT d.title, COUNT(p.id)::int AS passage_count
+       FROM policy_documents d
+       LEFT JOIN policy_passages p ON p.org_id = d.org_id AND p.document_id = d.id
+       WHERE d.org_id = $1 AND d.id = $2
+       GROUP BY d.title`,
+      [orgId, policyDocumentId(title)],
+    ),
+  );
+  return row ? { title: String(row.title), passageCount: Number(row.passage_count) } : null;
+}
+
 export async function addPolicyDocument(
   db: TenantDbExecutor,
   embedder: Embedder,
@@ -108,7 +132,7 @@ export async function addPolicyDocument(
   }
 
   const vectors = await embedder.embed(lines.map((l) => l.text));
-  const documentId = `doc-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+  const documentId = policyDocumentId(title);
 
   await forTenant(db, orgId, async (tx) => {
     await tx.query(

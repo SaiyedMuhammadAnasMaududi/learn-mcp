@@ -17,6 +17,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { createAuth } from "./auth.js";
 import { registerCompanyTools } from "./company-tools.js";
+import { confirmAction, confirmationInput, quote } from "./confirm.js";
 import { resolveTenantDb, type TenantDbExecutor } from "./db.js";
 import { registerDraftTools } from "./draft-tools.js";
 import { createWorkersAiEmbedder, type Embedder } from "./embeddings.js";
@@ -39,6 +40,7 @@ import {
 import { registerTaskTools } from "./tasks.js";
 import {
   addPolicyDocument,
+  findPolicyDocument,
   findProducts,
   searchSalesPolicy,
 } from "./retrieval.js";
@@ -97,26 +99,21 @@ export function createAppsServer(
     {
       title: "Update Company Playbook (Admin Only)",
       description:
-        "Update your company's sales targets, payment terms, and sign-off rule served in the company-playbook skill. Requires 'admin' or 'owner'.",
+        "Update your company's sales targets, payment terms, and sign-off rule served in the company-playbook skill. The old values are not kept. Requires 'admin' or 'owner'. The user must confirm.",
       inputSchema: z.object({
         monthlyTargetPkr: z.number().int().min(1000).max(1_000_000_000).optional(),
         paymentTerms: z.string().trim().min(3).max(300).optional(),
         signOffRule: z.string().trim().min(3).max(300).optional(),
-      }),
-      outputSchema: z.object({
-        orgId: z.string(),
-        monthlyTargetPkr: z.number(),
-        paymentTerms: z.string(),
-        signOffRule: z.string(),
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: false,
       },
     },
-    async (updates) => {
+    async ({ confirmationToken, confirmationText, ...updates }, ctx) => {
       if (tenant.role !== "admin" && tenant.role !== "owner") {
         return {
           isError: true,
@@ -134,6 +131,22 @@ export function createAppsServer(
         paymentTerms: updates.paymentTerms ?? existing.paymentTerms,
         signOffRule: updates.signOffRule ?? existing.signOffRule,
       };
+      const changes = (Object.keys(merged) as Array<keyof typeof merged>)
+        .filter((key) => merged[key] !== existing[key])
+        .map((key) => `${key} from ${quote(String(existing[key]))} to ${quote(String(merged[key]))}`);
+      if (changes.length === 0) {
+        return { content: [{ type: "text", text: "The playbook already has these values." }] };
+      }
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "update_company_playbook",
+        // Includes the old values: if someone else changes them first, ask again.
+        args: { existing, merged },
+        summary: `This changes the company playbook for everyone: ${changes.join("; ")}. The old values are not kept.`,
+        typeToConfirm: "UPDATE",
+        confirmationToken,
+        confirmationText,
+      });
+      if (!check.confirmed) return check.result;
       await saveCompanyPlaybook(env.SETTINGS, tenant.orgId, merged);
       return {
         content: [
@@ -393,24 +406,37 @@ export function createAppsServer(
     "add_policy_document",
     {
       title: "Add Policy Document (Admin Only)",
-      description: "Index a company policy document.",
+      description:
+        "Index a company policy document. If the title matches an existing document, it is replaced, and the user must confirm.",
       inputSchema: z.object({
         title: z.string().trim().min(2).max(120),
         content: z.string().trim().min(5).max(20000),
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
-        destructiveHint: false,
+        destructiveHint: true,
         idempotentHint: true,
         openWorldHint: false,
       },
     },
-    async ({ title, content }) => {
+    async ({ title, content, ...confirmation }, ctx) => {
       if (tenant.role !== "admin" && tenant.role !== "owner") {
         return {
           isError: true,
           content: [{ type: "text", text: "403 Forbidden: admin role required." }],
         };
+      }
+      const existing = await findPolicyDocument(db, tenant.orgId, title);
+      if (existing) {
+        const check = await confirmAction(ctx, env, tenant, {
+          tool: "add_policy_document",
+          args: { title, content },
+          summary: `This permanently replaces the policy document ${quote(existing.title)} (${existing.passageCount} passage(s)) with new text of ${content.length} characters.`,
+          typeToConfirm: "REPLACE",
+          ...confirmation,
+        });
+        if (!check.confirmed) return check.result;
       }
       const res = await addPolicyDocument(db, embedder, tenant.orgId, title, content);
       return {

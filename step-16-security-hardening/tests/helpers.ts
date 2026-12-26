@@ -58,3 +58,11 @@ export async function bearer(fixture: string): Promise<string> {
   if (!row) throw new Error(`No token fixture "${fixture}".`);
   return `Bearer ${await mintToken({ sub: row.userId, org_id: row.referenceId })}`;
 }
+
+type Call = (args: Record<string, unknown>) => Promise<any>; // any: raw JSON-RPC responses
+
+/** Make a confirmed call the way a client without forms does: ask, then send the token back. */
+export async function confirmTwice(call: Call, args: Record<string, unknown> = {}): Promise<any> {
+  const { confirmationToken, typeToConfirm } = (await call(args)).result.structuredContent;
+  return call({ ...args, confirmationToken, confirmationText: typeToConfirm });
+}

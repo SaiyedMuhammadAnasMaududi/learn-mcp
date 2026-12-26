@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { confirmAction, confirmationInput } from "./confirm.js";
 import type { TenantDbExecutor } from "./db.js";
 import { createOrder } from "./sales.js";
 import { tenantObjectName, type TenantContext } from "./tenant.js";
@@ -93,8 +94,8 @@ export function registerDraftTools(
     "clear_draft",
     {
       title: "Clear Draft Order",
-      description: "Discard your current draft order.",
-      inputSchema: z.object({}),
+      description: "Permanently discard your current draft order. The user must confirm.",
+      inputSchema: z.object({ ...confirmationInput }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -102,7 +103,20 @@ export function registerDraftTools(
         openWorldHint: false,
       },
     },
-    async () => {
+    async (confirmation, ctx) => {
+      const draft = await getStub().getDraft();
+      if (!draft) {
+        return { content: [{ type: "text", text: "There is no draft order to clear." }] };
+      }
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "clear_draft",
+        // Tied to this version of the draft: adding an item needs a new confirmation.
+        args: { draftUpdatedAt: draft.updatedAt },
+        summary: `This permanently discards your draft order with ${draft.items.length} line item(s).`,
+        typeToConfirm: "CLEAR",
+        ...confirmation,
+      });
+      if (!check.confirmed) return check.result;
       await getStub().clearDraft();
       return {
         content: [{ type: "text", text: "Cleared your draft order." }],

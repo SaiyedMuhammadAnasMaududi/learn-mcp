@@ -3,12 +3,9 @@ import {
   registerAppTool,
   RESOURCE_MIME_TYPE,
 } from "@modelcontextprotocol/ext-apps/server";
-import {
-  acceptedContent,
-  inputRequired,
-  type McpServer,
-} from "@modelcontextprotocol/server";
+import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { confirmAction, confirmationInput } from "./confirm.js";
 import { WIDGET_HTML } from "./generated/widgets.js";
 import type { StoredReportMeta } from "./report-workflow.js";
 import {
@@ -64,10 +61,11 @@ export function registerTaskTools(
     {
       title: "Generate Sales Report (MCP Task)",
       description:
-        "Start a long-running sales report task backed by Cloudflare Workflows. If fullHistory is true, requests confirmation via elicitation first.",
+        "Start a long-running sales report task backed by Cloudflare Workflows. If fullHistory is true, the user must confirm first.",
       inputSchema: z.object({
         year: z.number().int().min(2020).max(2035).default(2026),
         fullHistory: z.boolean().default(false),
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
@@ -77,24 +75,16 @@ export function registerTaskTools(
       },
       _meta: { ui: { resourceUri: TASK_STATUS_URI } },
     },
-    async ({ year, fullHistory }, ctx) => {
+    async ({ year, fullHistory, ...confirmation }, ctx) => {
       if (fullHistory) {
-        const confirmSchema = z.object({ confirm: z.boolean() });
-        const accepted = acceptedContent(
-          ctx.mcpReq.inputResponses,
-          "confirm",
-          confirmSchema,
-        );
-        if (accepted?.confirm !== true) {
-          return inputRequired({
-            inputRequests: {
-              confirm: inputRequired.elicit({
-                message: `Generate a full multi-year sales report starting from ${year}?`,
-                requestedSchema: confirmSchema,
-              }),
-            },
-          });
-        }
+        const check = await confirmAction(ctx, env, tenant, {
+          tool: "generate_sales_report",
+          args: { year, fullHistory },
+          summary: `This starts a long-running full sales report from ${year}.`,
+          typeToConfirm: "REPORT",
+          ...confirmation,
+        });
+        if (!check.confirmed) return check.result;
       }
 
       const taskId = `RPT-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
@@ -109,6 +99,7 @@ export function registerTaskTools(
         reportId: instance.id,
         orgId: tenant.orgId,
         year,
+        requestedBy: tenant.userId,
         status: "running",
       };
       await env.SETTINGS.put(
@@ -198,9 +189,10 @@ export function registerTaskTools(
     {
       title: "Cancel Task",
       description:
-        "Cancel a running sales report task and terminate its Workflow instance.",
+        "Permanently cancel a running sales report task. Only the person who started it or an admin can. The user must confirm.",
       inputSchema: z.object({
         taskId: z.string().trim().min(1).max(64),
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
@@ -209,7 +201,7 @@ export function registerTaskTools(
         openWorldHint: false,
       },
     },
-    async ({ taskId }) => {
+    async ({ taskId, ...confirmation }, ctx) => {
       const meta = await env.SETTINGS.get<StoredReportMeta>(
         tenantKey(tenant.orgId, "report", taskId),
         "json",
@@ -226,7 +218,34 @@ export function registerTaskTools(
         };
       }
 
+      if (tenant.role === "member" && meta.requestedBy !== tenant.userId) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: "403 Forbidden: only the person who started this report or an admin can cancel it.",
+            },
+          ],
+        };
+      }
+
       const instance = await env.SALES_REPORT_WORKFLOW.get(taskId);
+      const { status } = await instance.status();
+      if (["complete", "errored", "terminated"].includes(status)) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: `Task ${taskId} has already finished (${status}).` }],
+        };
+      }
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "cancel_task",
+        args: { taskId },
+        summary: `This permanently cancels report ${taskId} for ${meta.year}. It can't be resumed.`,
+        typeToConfirm: taskId,
+        ...confirmation,
+      });
+      if (!check.confirmed) return check.result;
       await instance.terminate();
       await env.SETTINGS.put(
         tenantKey(tenant.orgId, "report", taskId),

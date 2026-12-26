@@ -1,6 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import { bearer, schemaSql } from "../helpers.js";
+import { bearer, confirmTwice, schemaSql } from "../helpers.js";
 import { tenantKey, tenantObjectName } from "../../src/tenant.js";
 
 async function callMcp(
@@ -173,11 +173,12 @@ describe("learn-mcp-step-07 cross-tenant isolation suite", () => {
   });
 
   it("revokes access immediately on the next call after remove_member", async () => {
-    const removed = await parseMcp(
-      await callMcp("tok-shared-admin", 5, "tools/call", {
-        name: "remove_member",
-        arguments: { userId: "u-shared-member" },
-      }),
+    const removed = await confirmTwice(
+      async (args) =>
+        parseMcp(
+          await callMcp("tok-shared-admin", 5, "tools/call", { name: "remove_member", arguments: args }),
+        ),
+      { userId: "u-shared-member" },
     );
     expect(removed.result?.isError).not.toBe(true);
 

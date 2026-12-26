@@ -1,6 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import { bearer, schemaSql } from "./helpers.js";
+import { bearer, confirmTwice, schemaSql } from "./helpers.js";
 
 async function callMcp(
   token: string,
@@ -92,10 +92,9 @@ describe("learn-mcp-step-11 UserState Durable Object", () => {
     });
     expect(draft2.result.structuredContent.draft).toBeNull();
 
-    await callMcp("tok-do-1", 4, "tools/call", {
-      name: "clear_draft",
-      arguments: {},
-    });
+    await confirmTwice((args) =>
+      callMcp("tok-do-1", 4, "tools/call", { name: "clear_draft", arguments: args }),
+    );
     const cleared = await callMcp("tok-do-1", 5, "tools/call", {
       name: "view_draft",
       arguments: {},

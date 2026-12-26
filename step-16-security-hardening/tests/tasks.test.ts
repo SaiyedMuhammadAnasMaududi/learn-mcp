@@ -1,6 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import { bearer, schemaSql } from "./helpers.js";
+import { bearer, confirmTwice, schemaSql } from "./helpers.js";
 
 async function callMcp(
   token: string,
@@ -93,10 +93,10 @@ describe("learn-mcp-step-14 MCP Tasks backed by Workflows", () => {
     });
     expect(cross.result.isError).toBe(true);
 
-    const cancelled = await callMcp("tok-t-1", 4, "tools/call", {
-      name: "cancel_task",
-      arguments: { taskId },
-    });
+    const cancelled = await confirmTwice(
+      (args) => callMcp("tok-t-1", 4, "tools/call", { name: "cancel_task", arguments: args }),
+      { taskId },
+    );
     expect(cancelled.result.structuredContent.status).toBe("cancelled");
   });
 });

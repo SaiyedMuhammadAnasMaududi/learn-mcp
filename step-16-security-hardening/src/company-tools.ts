@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { confirmAction, confirmationInput, quote } from "./confirm.js";
 import { tenantKey, type TenantContext } from "./tenant.js";
 
 export interface CompanySettings {
@@ -166,13 +167,10 @@ export function registerCompanyTools(
     {
       title: "Remove Company Member (Admin Only)",
       description:
-        "Remove a user from your active company. Requires 'admin' or 'owner'.",
+        "Remove a user from your active company. Requires 'admin' or 'owner'. The user must confirm.",
       inputSchema: z.object({
         userId: z.string().min(1).max(128),
-      }),
-      outputSchema: z.object({
-        removed: z.boolean(),
-        userId: z.string(),
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
@@ -181,7 +179,7 @@ export function registerCompanyTools(
         openWorldHint: false,
       },
     },
-    async ({ userId }) => {
+    async ({ userId, ...confirmation }, ctx) => {
       if (tenant.role !== "admin" && tenant.role !== "owner") {
         return {
           isError: true,
@@ -193,8 +191,45 @@ export function registerCompanyTools(
           ],
         };
       }
+      const target = await env.AUTH_DB.prepare(
+        `SELECT m.role, u.name, u.email FROM member m JOIN user u ON u.id = m.userId
+         WHERE m.organizationId = ?1 AND m.userId = ?2`,
+      )
+        .bind(tenant.orgId, userId)
+        .first<{ role: string; name: string; email: string }>();
+      if (!target) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `Resource not found: user "${userId}" is not in your company.`,
+            },
+          ],
+        };
+      }
+      if (target.role === "owner" && tenant.role !== "owner") {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "403 Forbidden: only an owner can remove an owner." }],
+        };
+      }
+
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "remove_member",
+        args: { userId },
+        summary: `This removes ${quote(target.name)} (${quote(target.email)}, ${target.role}) from your company. They lose access immediately.`,
+        typeToConfirm: "REMOVE",
+        ...confirmation,
+      });
+      if (!check.confirmed) return check.result;
+
+      // One statement, so two admins removing each other can't leave nobody in charge.
       const res = await env.AUTH_DB.prepare(
-        "DELETE FROM member WHERE organizationId = ?1 AND userId = ?2",
+        `DELETE FROM member WHERE organizationId = ?1 AND userId = ?2
+         AND (role NOT IN ('admin', 'owner') OR EXISTS (
+           SELECT 1 FROM member other WHERE other.organizationId = ?1
+           AND other.userId <> ?2 AND other.role IN ('admin', 'owner')))`,
       )
         .bind(tenant.orgId, userId)
         .run();
@@ -204,7 +239,7 @@ export function registerCompanyTools(
           content: [
             {
               type: "text",
-              text: `Resource not found: user "${userId}" is not in your company.`,
+              text: "Nothing was changed. This is the company's last admin. Make someone else an admin first.",
             },
           ],
         };

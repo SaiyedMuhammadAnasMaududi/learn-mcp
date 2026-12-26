@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { confirmAction, confirmationInput } from "./confirm.js";
 import { forTenant, resolveTenantDb, type TenantDbExecutor } from "./db.js";
 import { createOrder } from "./sales.js";
 import {
@@ -198,9 +199,10 @@ export function registerImportTools(
     {
       title: "Bulk Import Orders (Queue)",
       description:
-        "Validate CSV order rows, enqueue them in batches on a background queue, and return an importId immediately.",
+        "Validate CSV order rows, enqueue them in batches on a background queue, and return an importId immediately. Imported orders can't be undone, so the user must confirm.",
       inputSchema: z.object({
         csv: z.string().trim().min(10).max(50_000),
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
@@ -209,11 +211,20 @@ export function registerImportTools(
         openWorldHint: false,
       },
     },
-    async ({ csv }) => {
+    async ({ csv, ...confirmation }, ctx) => {
       const parsed = parseOrderCsv(csv);
       if (!parsed.ok) {
         return { isError: true, content: [{ type: "text", text: parsed.error }] };
       }
+
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "bulk_import_orders",
+        args: { csv },
+        summary: `This creates up to ${parsed.rows.length} new order(s) in your company. They can't be undone from here.`,
+        typeToConfirm: "IMPORT",
+        ...confirmation,
+      });
+      if (!check.confirmed) return check.result;
 
       const importId = `IMP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
       const envelope = createTenantEnvelope(tenant);

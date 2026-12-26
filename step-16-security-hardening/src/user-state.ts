@@ -28,6 +28,7 @@ interface RateLimitState {
 
 const DRAFT_KEY = "draft_order";
 const RATE_KEY = "rate_limit";
+const CONFIRMATIONS_KEY = "used_confirmations";
 const SUBS_KEY = "event_subscriptions";
 const EVENTS_KEY = "recent_events";
 const ONE_DAY_MS = 86_400_000;
@@ -59,6 +60,18 @@ export class UserState extends DurableObject<Env> {
     const next = { windowStartMs: current.windowStartMs, count: current.count + 1 };
     await this.ctx.storage.put(RATE_KEY, next);
     return { allowed: true, remaining: limit - next.count, retryAfterSec: 0 };
+  }
+
+  /** Record a confirmation as used. Returns false if it already was. */
+  async useConfirmation(id: string, ttlSeconds: number): Promise<boolean> {
+    const now = Date.now();
+    const used = (await this.ctx.storage.get<Record<string, number>>(CONFIRMATIONS_KEY)) ?? {};
+    if (used[id]) return false;
+    // Kept a little longer than the confirmation itself, then dropped.
+    const live = Object.fromEntries(Object.entries(used).filter(([, until]) => until > now));
+    live[id] = now + (ttlSeconds + 60) * 1000;
+    await this.ctx.storage.put(CONFIRMATIONS_KEY, live);
+    return true;
   }
 
   async getDraft(): Promise<DraftOrder | null> {

@@ -1,6 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import { bearer, schemaSql } from "./helpers.js";
+import { bearer, confirmTwice, schemaSql } from "./helpers.js";
 
 async function callMcp(
   token: string,
@@ -73,10 +73,10 @@ describe("learn-mcp-step-10 Skills over MCP (shared + per-company)", () => {
   });
 
   it("serves shared monthly-sales-review and per-company company-playbook skills", async () => {
-    await callMcp("tok-a", 1, "tools/call", {
-      name: "update_company_playbook",
-      arguments: { monthlyTargetPkr: 999000 },
-    });
+    await confirmTwice(
+      (args) => callMcp("tok-a", 1, "tools/call", { name: "update_company_playbook", arguments: args }),
+      { monthlyTargetPkr: 999000 },
+    );
 
     const listA = await callMcp("tok-a", 2, "skills/list");
     const urisA = (listA.result.skills as Array<{ uri: string }>).map(
