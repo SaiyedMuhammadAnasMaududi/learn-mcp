@@ -8,10 +8,14 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "types": [
-      "./worker-configuration.d.ts",
       "@cloudflare/vitest-plugin/types",
       "node"
     ]
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "cloudflare.config.ts",
+    ".cloudflare/types"
+  ]
 }

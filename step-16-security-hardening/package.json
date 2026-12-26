@@ -4,14 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npm run build:widgets && wrangler dev",
-    "deploy": "npm run build:widgets && wrangler deploy",
+    "dev": "npm run build:widgets && cf dev",
+    "build": "npm run build:widgets && cf build",
+    "deploy": "npm run build:widgets && cf deploy",
     "test": "npm run build:widgets && vitest run",
-    "typecheck": "npm run build:widgets && wrangler types && tsc",
+    "typecheck": "npm run build:widgets && cf workers types && tsc",
     "build:widgets": "node --experimental-strip-types scripts/build-widgets.ts",
     "db:migrate": "node --experimental-strip-types db/migrate.ts",
     "db:seed": "node --experimental-strip-types db/seed.ts",
-    "db:rls-check": "node --experimental-strip-types db/rls-check.ts"
+    "db:rls-check": "node --experimental-strip-types db/rls-check.ts",
+    "db:auth:local": "cf d1 migrations apply 90f358fa-5505-45bc-952f-814c0def408f --dir migrations --local"
   },
   "dependencies": {
     "@better-auth/oauth-provider": "1.7.29",
@@ -29,14 +31,16 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "2.2.3",
     "@cloudflare/vitest-plugin": "1.13.2",
     "@types/node": "24.19.4",
     "@types/pg": "8.23.1",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "cf": "1.4.0",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
-    "vitest": "4.1.12",
-    "wrangler": "4.177.0"
+    "vite": "8.4.6",
+    "vitest": "4.1.12"
   }
 }
