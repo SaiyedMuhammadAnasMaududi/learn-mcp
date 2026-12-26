@@ -1,0 +1,146 @@
+import { forTenant, type TenantDbExecutor } from "./db.js";
+import { toPgVectorLiteral, type Embedder } from "./embeddings.js";
+
+export const DEFAULT_SIMILARITY_THRESHOLD = 0.45;
+
+export interface CitedPassage {
+  documentTitle: string;
+  lineNumber: number;
+  text: string;
+  similarity: number;
+}
+
+export async function searchSalesPolicy(
+  db: TenantDbExecutor,
+  embedder: Embedder,
+  orgId: string,
+  query: string,
+  threshold = DEFAULT_SIMILARITY_THRESHOLD,
+): Promise<{
+  abstained: boolean;
+  message: string;
+  passages: CitedPassage[];
+}> {
+  const [queryVec] = await embedder.embed([query]);
+  const literal = toPgVectorLiteral(queryVec);
+
+  const rows = await forTenant(db, orgId, async (tx) =>
+    tx.query(
+      `SELECT document_title, line_number, passage_text,
+              (1 - (embedding <=> $1::vector)) AS similarity
+       FROM policy_passages
+       WHERE org_id = $2
+       ORDER BY embedding <=> $1::vector ASC
+       LIMIT 3`,
+      [literal, orgId],
+    ),
+  );
+
+  const passages: CitedPassage[] = rows
+    .map((r) => ({
+      documentTitle: String(r.document_title),
+      lineNumber: Number(r.line_number),
+      text: String(r.passage_text),
+      similarity: Number(Number(r.similarity).toFixed(4)),
+    }))
+    .filter((p) => p.similarity >= threshold);
+
+  if (passages.length === 0) {
+    return {
+      abstained: true,
+      message:
+        "No policy passage met the similarity threshold. Tell the user the company's policies do not cover this question.",
+      passages: [],
+    };
+  }
+
+  return {
+    abstained: false,
+    message: `Found ${passages.length} cited policy passage(s).`,
+    passages,
+  };
+}
+
+export async function findProducts(
+  db: TenantDbExecutor,
+  embedder: Embedder,
+  orgId: string,
+  query: string,
+): Promise<Array<{ id: string; sku: string; name: string; description: string; similarity: number }>> {
+  const [queryVec] = await embedder.embed([query]);
+  const literal = toPgVectorLiteral(queryVec);
+
+  const rows = await forTenant(db, orgId, async (tx) =>
+    tx.query(
+      `SELECT id, sku, name, COALESCE(description, '') AS description,
+              (1 - (embedding <=> $1::vector)) AS similarity
+       FROM products
+       WHERE org_id = $2 AND embedding IS NOT NULL
+       ORDER BY embedding <=> $1::vector ASC
+       LIMIT 5`,
+      [literal, orgId],
+    ),
+  );
+
+  return rows.map((r) => ({
+    id: String(r.id),
+    sku: String(r.sku),
+    name: String(r.name),
+    description: String(r.description),
+    similarity: Number(Number(r.similarity).toFixed(4)),
+  }));
+}
+
+export async function addPolicyDocument(
+  db: TenantDbExecutor,
+  embedder: Embedder,
+  orgId: string,
+  title: string,
+  content: string,
+): Promise<{ documentId: string; passageCount: number }> {
+  const lines = content
+    .split(/\r?\n/)
+    .map((line, index) => ({ text: line.trim(), lineNumber: index + 1 }))
+    .filter((entry) => entry.text.length > 0);
+
+  if (lines.length === 0) {
+    throw new Error("Policy document must contain at least one non-empty rule.");
+  }
+
+  const vectors = await embedder.embed(lines.map((l) => l.text));
+  const documentId = `doc-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+
+  await forTenant(db, orgId, async (tx) => {
+    await tx.query(
+      `INSERT INTO policy_documents (org_id, id, title, updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (org_id, id) DO UPDATE SET title = EXCLUDED.title, updated_at = NOW()`,
+      [orgId, documentId, title],
+    );
+
+    await tx.query(
+      "DELETE FROM policy_passages WHERE org_id = $1 AND document_id = $2",
+      [orgId, documentId],
+    );
+
+    for (let i = 0; i < lines.length; i++) {
+      const passageId = `${documentId}-L${lines[i].lineNumber}`;
+      await tx.query(
+        `INSERT INTO policy_passages
+         (org_id, id, document_id, document_title, line_number, passage_text, embedding)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::vector)`,
+        [
+          orgId,
+          passageId,
+          documentId,
+          title,
+          lines[i].lineNumber,
+          lines[i].text,
+          toPgVectorLiteral(vectors[i]),
+        ],
+      );
+    }
+  });
+
+  return { documentId, passageCount: lines.length };
+}
