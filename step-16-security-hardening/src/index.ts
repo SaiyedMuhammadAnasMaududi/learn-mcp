@@ -1,7 +1,7 @@
 import { EXTENSION_ID } from "@modelcontextprotocol/ext-apps/server";
 import { toAuthInfo, type VerifiedAccessToken } from "./access-token.js";
 import { DEFAULT_SCOPES, enforceToolScopes, MCP_SCOPES, READ } from "./scopes.js";
-import { includeStructuredContentAsText } from "./structured-text.js";
+import { protectToolResults, UNTRUSTED_DATA_RULE } from "./structured-text.js";
 import { consentPage, signInPage } from "./oauth-pages.js";
 import {
   oauthProviderAuthServerMetadata,
@@ -16,19 +16,20 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { createAuth } from "./auth.js";
-import { registerCompanyTools } from "./company-tools.js";
+import { getCompanySettings, ORDERS_DISABLED, registerCompanyTools } from "./company-tools.js";
 import { confirmAction, confirmationInput, quote } from "./confirm.js";
 import { resolveTenantDb, type TenantDbExecutor } from "./db.js";
 import { registerDraftTools } from "./draft-tools.js";
 import { createWorkersAiEmbedder, type Embedder } from "./embeddings.js";
 import {
-  deliverEventMessage,
   emitDomainEvent,
+  handleEventQueue,
   registerEventTools,
   type EventQueueMessage,
 } from "./events.js";
 import { WIDGET_HTML } from "./generated/widgets.js";
 import {
+  closeFailedImports,
   handleImportQueue,
   registerImportTools,
   type ImportQueueMessage,
@@ -44,7 +45,7 @@ import {
   findProducts,
   searchSalesPolicy,
 } from "./retrieval.js";
-import { createOrder, getSalesSummary, listOrders } from "./sales.js";
+import { createOrder, getSalesSummary, listOrders, previewOrder } from "./sales.js";
 import {
   createTenantSkillsExtension,
   getCompanyPlaybook,
@@ -58,6 +59,7 @@ import {
   type TenantContext,
 } from "./tenant.js";
 import { UserState } from "./user-state.js";
+import { orderDate, orderItems, recordId, singleLine } from "./validation.js";
 
 export { SalesReportWorkflow, UserState };
 
@@ -77,9 +79,9 @@ export function createAppsServer(
     version: "0.1.0",
   },
   // Declare MCP Apps support, so hosts like Claude know to render our ui:// widgets.
-  { capabilities: { extensions: { [EXTENSION_ID]: {} } } });
-  // Claude reads only text content: also send structuredContent as JSON text.
-  includeStructuredContentAsText(server);
+  { capabilities: { extensions: { [EXTENSION_ID]: {} } }, instructions: UNTRUSTED_DATA_RULE });
+  // Mark records as untrusted, hide internal errors, and copy JSON to text for Claude.
+  protectToolResults(server);
   // Every tool below needs its scopes from TOOL_SCOPES.
   enforceToolScopes(server);
 
@@ -100,10 +102,10 @@ export function createAppsServer(
       title: "Update Company Playbook (Admin Only)",
       description:
         "Update your company's sales targets, payment terms, and sign-off rule served in the company-playbook skill. The old values are not kept. Requires 'admin' or 'owner'. The user must confirm.",
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         monthlyTargetPkr: z.number().int().min(1000).max(1_000_000_000).optional(),
-        paymentTerms: z.string().trim().min(3).max(300).optional(),
-        signOffRule: z.string().trim().min(3).max(300).optional(),
+        paymentTerms: singleLine(3, 300).optional(),
+        signOffRule: singleLine(3, 300).optional(),
         ...confirmationInput,
       }),
       annotations: {
@@ -217,9 +219,9 @@ export function createAppsServer(
       title: "List Orders (Table View)",
       description:
         "List sales orders for your active company and render an interactive orders table.",
-      inputSchema: z.object({
-        customerId: z.string().trim().min(1).max(64).optional(),
-        cursor: z.string().trim().min(1).max(64).optional(),
+      inputSchema: z.strictObject({
+        customerId: recordId.optional(),
+        cursor: recordId.optional(),
         limit: z.number().int().min(1).max(25).default(10),
       }),
       outputSchema: z.object({
@@ -255,7 +257,7 @@ export function createAppsServer(
       title: "Get Sales Summary (Chart View)",
       description:
         "Summarize sales revenue by month, product, or customer and render a sales chart.",
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         groupBy: z.enum(["month", "product", "customer"]),
       }),
       outputSchema: z.object({
@@ -291,7 +293,7 @@ export function createAppsServer(
       title: "Open Order Entry Form",
       description:
         "Show the interactive order-entry form so the user can fill and submit a new sales order.",
-      inputSchema: z.object({}),
+      inputSchema: z.strictObject({}),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -314,23 +316,13 @@ export function createAppsServer(
     "create_order",
     {
       title: "Create Sales Order",
-      description: "Create a new sales order in your active company.",
-      inputSchema: z.object({
-        customerId: z.string().trim().min(1).max(64),
-        orderDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        items: z
-          .array(
-            z.object({
-              productId: z.string().trim().min(1).max(64),
-              quantity: z.number().int().min(1).max(10000),
-            }),
-          )
-          .min(1)
-          .max(50),
-      }),
-      outputSchema: z.object({
-        orderId: z.string(),
-        totalCents: z.number(),
+      description:
+        "Create a new sales order in your active company. The user must confirm.",
+      inputSchema: z.strictObject({
+        customerId: recordId,
+        orderDate,
+        items: orderItems,
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
@@ -339,15 +331,38 @@ export function createAppsServer(
         openWorldHint: false,
       },
     },
-    async (args) => {
-      const result = await createOrder(db, tenant.orgId, args);
+    async ({ confirmationToken, confirmationText, ...order }, ctx) => {
+      if (!(await getCompanySettings(env.SETTINGS, tenant.orgId)).allowOrderCreation) {
+        return { isError: true, content: [{ type: "text", text: ORDERS_DISABLED }] };
+      }
+      const preview = await previewOrder(db, tenant.orgId, order);
+      if (!preview.ok) {
+        return { isError: true, content: [{ type: "text", text: preview.error }] };
+      }
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "create_order",
+        // Includes the total, so a price change asks again.
+        args: { ...order, totalCents: preview.totalCents },
+        summary: `This creates an order for ${quote(preview.customerName)} with ${order.items.length} product(s), total ${(preview.totalCents / 100).toFixed(2)}, dated ${order.orderDate}.`,
+        typeToConfirm: "ORDER",
+        confirmationToken,
+        confirmationText,
+      });
+      if (!check.confirmed) return check.result;
+
+      const result = await createOrder(db, tenant.orgId, order);
       if (!result.ok) {
         return { isError: true, content: [{ type: "text", text: result.error }] };
       }
-      await emitDomainEvent(env, tenant, "order.created", {
-        orderId: result.orderId,
-        totalCents: result.totalCents,
-      });
+      try {
+        await emitDomainEvent(env, tenant, "order.created", {
+          orderId: result.orderId,
+          totalCents: result.totalCents,
+        });
+      } catch {
+        // The order exists. Reporting a failure here would invite a duplicate.
+        console.error(JSON.stringify({ event: "event_not_queued", orderId: result.orderId }));
+      }
       return {
         content: [{ type: "text", text: `Created order ${result.orderId}.` }],
         structuredContent: {
@@ -363,7 +378,7 @@ export function createAppsServer(
     {
       title: "Search Sales Policy",
       description: "Search your company's sales policy documents by meaning.",
-      inputSchema: z.object({ query: z.string().trim().min(3).max(500) }),
+      inputSchema: z.strictObject({ query: z.string().trim().min(3).max(500) }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -385,7 +400,7 @@ export function createAppsServer(
     {
       title: "Find Products",
       description: "Find products by meaning from their descriptions.",
-      inputSchema: z.object({ query: z.string().trim().min(2).max(300) }),
+      inputSchema: z.strictObject({ query: z.string().trim().min(2).max(300) }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -407,9 +422,9 @@ export function createAppsServer(
     {
       title: "Add Policy Document (Admin Only)",
       description:
-        "Index a company policy document. If the title matches an existing document, it is replaced, and the user must confirm.",
-      inputSchema: z.object({
-        title: z.string().trim().min(2).max(120),
+        "Index a company policy document. If the title matches an existing document, it is replaced. The user must confirm.",
+      inputSchema: z.strictObject({
+        title: singleLine(2, 120),
         content: z.string().trim().min(5).max(20000),
         ...confirmationInput,
       }),
@@ -428,17 +443,18 @@ export function createAppsServer(
         };
       }
       const existing = await findPolicyDocument(db, tenant.orgId, title);
-      if (existing) {
-        const check = await confirmAction(ctx, env, tenant, {
-          tool: "add_policy_document",
-          args: { title, content },
-          summary: `This permanently replaces the policy document ${quote(existing.title)} (${existing.passageCount} passage(s)) with new text of ${content.length} characters.`,
-          typeToConfirm: "REPLACE",
-          ...confirmation,
-        });
-        if (!check.confirmed) return check.result;
-      }
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "add_policy_document",
+        args: { title, content, replacing: existing },
+        summary: existing
+          ? `This permanently replaces the policy document ${quote(existing.title)} (${existing.passageCount} passage(s)) with new text of ${content.length} characters.`
+          : `This adds the policy document ${quote(title)} (${content.length} characters), which everyone's assistant will quote.`,
+        typeToConfirm: existing ? "REPLACE" : "ADD",
+        ...confirmation,
+      });
+      if (!check.confirmed) return check.result;
       const res = await addPolicyDocument(db, embedder, tenant.orgId, title, content);
+      if (!res.ok) return { isError: true, content: [{ type: "text", text: res.error }] };
       return {
         content: [{ type: "text", text: `Indexed "${title}" (${res.passageCount} passages).` }],
         structuredContent: res,
@@ -553,13 +569,15 @@ export default {
     batch: MessageBatch<ImportQueueMessage | EventQueueMessage>,
     env: Env,
   ): Promise<void> {
-    if (batch.queue === "sales-events-step-16-v2") {
-      for (const message of batch.messages) {
-        await deliverEventMessage(env, message.body as EventQueueMessage);
-        message.ack();
-      }
-      return;
+    switch (batch.queue) {
+      case "sales-events-step-16-v2":
+        return handleEventQueue(batch as MessageBatch<EventQueueMessage>, env);
+      case "order-imports-step-16-v2":
+        return handleImportQueue(batch as MessageBatch<ImportQueueMessage>, env);
+      case "order-imports-step-16-v2-dlq":
+        return closeFailedImports(batch as MessageBatch<ImportQueueMessage>, env);
+      default:
+        throw new Error("Message from an unexpected queue.");
     }
-    await handleImportQueue(batch as MessageBatch<ImportQueueMessage>, env);
   },
 };

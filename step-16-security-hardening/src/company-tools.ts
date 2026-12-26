@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { confirmAction, confirmationInput, quote } from "./confirm.js";
 import { tenantKey, type TenantContext } from "./tenant.js";
+import { recordId } from "./validation.js";
 
 export interface CompanySettings {
   currency: string;
@@ -15,6 +16,12 @@ const DEFAULT_SETTINGS: CompanySettings = {
   allowOrderCreation: true,
 };
 
+export async function getCompanySettings(kv: KVNamespace, orgId: string): Promise<CompanySettings> {
+  return (await kv.get<CompanySettings>(tenantKey(orgId, "settings"), "json")) ?? DEFAULT_SETTINGS;
+}
+
+export const ORDERS_DISABLED = "New orders are turned off in your company's settings.";
+
 export function registerCompanyTools(
   server: McpServer,
   env: Env,
@@ -26,7 +33,7 @@ export function registerCompanyTools(
       title: "List My Companies",
       description:
         "List all companies the signed-in user belongs to, along with their role and active company.",
-      inputSchema: z.object({}),
+      inputSchema: z.strictObject({}),
       outputSchema: z.object({
         activeOrgId: z.string(),
         companies: z.array(
@@ -73,7 +80,7 @@ export function registerCompanyTools(
     {
       title: "Get Company Settings",
       description: "Fetch settings for your active company from Workers KV.",
-      inputSchema: z.object({}),
+      inputSchema: z.strictObject({}),
       outputSchema: z.object({
         orgId: z.string(),
         tier: z.string(),
@@ -91,9 +98,7 @@ export function registerCompanyTools(
       },
     },
     async () => {
-      const key = tenantKey(tenant.orgId, "settings");
-      const stored = await env.SETTINGS.get<CompanySettings>(key, "json");
-      const settings = stored ?? DEFAULT_SETTINGS;
+      const settings = await getCompanySettings(env.SETTINGS, tenant.orgId);
       return {
         content: [
           {
@@ -111,19 +116,12 @@ export function registerCompanyTools(
     {
       title: "Update Company Settings (Admin Only)",
       description:
-        "Update settings for your active company. Requires 'admin' or 'owner' role.",
-      inputSchema: z.object({
+        "Update settings for your active company. Requires 'admin' or 'owner' role. The user must confirm.",
+      inputSchema: z.strictObject({
         currency: z.enum(["PKR", "USD", "EUR", "GBP"]).optional(),
         defaultPageSize: z.number().int().min(5).max(25).optional(),
         allowOrderCreation: z.boolean().optional(),
-      }),
-      outputSchema: z.object({
-        orgId: z.string(),
-        settings: z.object({
-          currency: z.string(),
-          defaultPageSize: z.number(),
-          allowOrderCreation: z.boolean(),
-        }),
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
@@ -132,7 +130,7 @@ export function registerCompanyTools(
         openWorldHint: false,
       },
     },
-    async (updates) => {
+    async ({ confirmationToken, confirmationText, ...updates }, ctx) => {
       if (tenant.role !== "admin" && tenant.role !== "owner") {
         return {
           isError: true,
@@ -145,15 +143,28 @@ export function registerCompanyTools(
         };
       }
       const key = tenantKey(tenant.orgId, "settings");
-      const existing =
-        (await env.SETTINGS.get<CompanySettings>(key, "json")) ??
-        DEFAULT_SETTINGS;
+      const existing = await getCompanySettings(env.SETTINGS, tenant.orgId);
       const merged: CompanySettings = {
         currency: updates.currency ?? existing.currency,
         defaultPageSize: updates.defaultPageSize ?? existing.defaultPageSize,
         allowOrderCreation:
           updates.allowOrderCreation ?? existing.allowOrderCreation,
       };
+      const changes = (Object.keys(merged) as Array<keyof CompanySettings>)
+        .filter((name) => merged[name] !== existing[name])
+        .map((name) => `${name} from ${existing[name]} to ${merged[name]}`);
+      if (changes.length === 0) {
+        return { content: [{ type: "text", text: "The settings already have these values." }] };
+      }
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "update_company_settings",
+        args: { existing, merged },
+        summary: `This changes settings for everyone in your company: ${changes.join("; ")}.`,
+        typeToConfirm: "UPDATE",
+        confirmationToken,
+        confirmationText,
+      });
+      if (!check.confirmed) return check.result;
       await env.SETTINGS.put(key, JSON.stringify(merged));
       return {
         content: [{ type: "text", text: `Updated settings for ${tenant.orgId}.` }],
@@ -168,8 +179,8 @@ export function registerCompanyTools(
       title: "Remove Company Member (Admin Only)",
       description:
         "Remove a user from your active company. Requires 'admin' or 'owner'. The user must confirm.",
-      inputSchema: z.object({
-        userId: z.string().min(1).max(128),
+      inputSchema: z.strictObject({
+        userId: recordId,
         ...confirmationInput,
       }),
       annotations: {

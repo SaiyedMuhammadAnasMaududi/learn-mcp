@@ -1,9 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { confirmAction, confirmationInput } from "./confirm.js";
+import { getCompanySettings, ORDERS_DISABLED } from "./company-tools.js";
+import { confirmAction, confirmationInput, quote } from "./confirm.js";
 import type { TenantDbExecutor } from "./db.js";
-import { createOrder } from "./sales.js";
+import { createOrder, previewOrder } from "./sales.js";
 import { tenantObjectName, type TenantContext } from "./tenant.js";
+import { orderDate as orderDateSchema, quantity, recordId } from "./validation.js";
 
 export function registerDraftTools(
   server: McpServer,
@@ -22,10 +24,10 @@ export function registerDraftTools(
       title: "Add Item to Draft Order",
       description:
         "Add a product and quantity to your personal draft order in your UserState Durable Object.",
-      inputSchema: z.object({
-        customerId: z.string().trim().min(1).max(64).optional(),
-        productId: z.string().trim().min(1).max(64),
-        quantity: z.number().int().min(1).max(10000),
+      inputSchema: z.strictObject({
+        customerId: recordId.optional(),
+        productId: recordId,
+        quantity,
       }),
       annotations: {
         readOnlyHint: false,
@@ -48,7 +50,9 @@ export function registerDraftTools(
           ],
         };
       }
-      const draft = await stub.addToDraft(args);
+      const added = await stub.addToDraft(args);
+      if (!added.ok) return { isError: true, content: [{ type: "text", text: added.error }] };
+      const { draft } = added;
       return {
         content: [
           {
@@ -66,7 +70,7 @@ export function registerDraftTools(
     {
       title: "View Draft Order",
       description: "View your current draft order.",
-      inputSchema: z.object({}),
+      inputSchema: z.strictObject({}),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -95,7 +99,7 @@ export function registerDraftTools(
     {
       title: "Clear Draft Order",
       description: "Permanently discard your current draft order. The user must confirm.",
-      inputSchema: z.object({ ...confirmationInput }),
+      inputSchema: z.strictObject({ ...confirmationInput }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -130,10 +134,11 @@ export function registerDraftTools(
     {
       title: "Submit Draft Order",
       description:
-        "Submit your draft order to Neon Postgres using create_order and clear the draft.",
-      inputSchema: z.object({
-        customerId: z.string().trim().min(1).max(64).optional(),
-        orderDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        "Submit your draft as a real order and clear the draft. The user must confirm.",
+      inputSchema: z.strictObject({
+        customerId: recordId.optional(),
+        orderDate: orderDateSchema.optional(),
+        ...confirmationInput,
       }),
       annotations: {
         readOnlyHint: false,
@@ -142,7 +147,7 @@ export function registerDraftTools(
         openWorldHint: false,
       },
     },
-    async ({ customerId, orderDate }) => {
+    async ({ customerId, orderDate, ...confirmation }, ctx) => {
       const stub = getStub();
       const rate = await stub.checkRateLimit();
       if (!rate.allowed) {
@@ -183,17 +188,47 @@ export function registerDraftTools(
         };
       }
 
-      const result = await createOrder(db, tenant.orgId, {
+      if (!(await getCompanySettings(env.SETTINGS, tenant.orgId)).allowOrderCreation) {
+        return { isError: true, content: [{ type: "text", text: ORDERS_DISABLED }] };
+      }
+
+      const order = {
         customerId: resolvedCustomerId,
         orderDate: orderDate ?? new Date().toISOString().slice(0, 10),
         items: draft.items,
+      };
+      const preview = await previewOrder(db, tenant.orgId, order);
+      if (!preview.ok) {
+        return { isError: true, content: [{ type: "text", text: preview.error }] };
+      }
+      const check = await confirmAction(ctx, env, tenant, {
+        tool: "submit_draft",
+        args: { ...order, totalCents: preview.totalCents, draftUpdatedAt: draft.updatedAt },
+        summary: `This creates an order for ${quote(preview.customerName)} with ${order.items.length} product(s), total ${(preview.totalCents / 100).toFixed(2)}, dated ${order.orderDate}.`,
+        typeToConfirm: "ORDER",
+        ...confirmation,
       });
+      if (!check.confirmed) return check.result;
 
+      // Take the draft first, so two submits at once can't both order it.
+      if (!(await stub.takeDraft(draft.updatedAt))) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Nothing was ordered. The draft changed or was already submitted." }],
+        };
+      }
+      let result: Awaited<ReturnType<typeof createOrder>>;
+      try {
+        result = await createOrder(db, tenant.orgId, order);
+      } catch (error) {
+        await stub.restoreDraft(draft);
+        throw error;
+      }
       if (!result.ok) {
+        await stub.restoreDraft(draft);
         return { isError: true, content: [{ type: "text", text: result.error }] };
       }
 
-      await stub.clearDraft();
       return {
         content: [
           {

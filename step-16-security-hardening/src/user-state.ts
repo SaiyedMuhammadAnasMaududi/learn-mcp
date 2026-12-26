@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { MAX_QUANTITY } from "./validation.js";
 
 export interface DraftItem {
   productId: string;
@@ -26,6 +27,7 @@ interface RateLimitState {
   count: number;
 }
 
+const MAX_DRAFT_ITEMS = 50;
 const DRAFT_KEY = "draft_order";
 const RATE_KEY = "rate_limit";
 const CONFIRMATIONS_KEY = "used_confirmations";
@@ -82,7 +84,7 @@ export class UserState extends DurableObject<Env> {
     customerId?: string;
     productId: string;
     quantity: number;
-  }): Promise<DraftOrder> {
+  }): Promise<{ ok: true; draft: DraftOrder } | { ok: false; error: string }> {
     const existing = (await this.getDraft()) ?? {
       items: [],
       updatedAt: new Date().toISOString(),
@@ -100,6 +102,13 @@ export class UserState extends DurableObject<Env> {
       items.push({ productId: input.productId, quantity: input.quantity });
     }
 
+    if (items.length > MAX_DRAFT_ITEMS) {
+      return { ok: false, error: `A draft can hold up to ${MAX_DRAFT_ITEMS} products.` };
+    }
+    if (items.some((item) => item.quantity > MAX_QUANTITY)) {
+      return { ok: false, error: `An order can hold up to ${MAX_QUANTITY} of one product.` };
+    }
+
     const next: DraftOrder = {
       customerId,
       items,
@@ -107,7 +116,22 @@ export class UserState extends DurableObject<Env> {
     };
     await this.ctx.storage.put(DRAFT_KEY, next);
     await this.ctx.storage.setAlarm(Date.now() + ONE_DAY_MS);
-    return next;
+    return { ok: true, draft: next };
+  }
+
+  /** Remove the draft if it is still this version. Only one caller can succeed. */
+  async takeDraft(updatedAt: string): Promise<boolean> {
+    const draft = await this.getDraft();
+    if (draft?.updatedAt !== updatedAt) return false;
+    await this.clearDraft();
+    return true;
+  }
+
+  /** Put a taken draft back after a failed order, unless a new one was started. */
+  async restoreDraft(draft: DraftOrder): Promise<void> {
+    if (await this.getDraft()) return;
+    await this.ctx.storage.put(DRAFT_KEY, draft);
+    await this.ctx.storage.setAlarm(Date.now() + ONE_DAY_MS);
   }
 
   async clearDraft(): Promise<void> {

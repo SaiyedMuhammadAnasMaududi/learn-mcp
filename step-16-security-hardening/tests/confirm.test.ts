@@ -274,7 +274,7 @@ describe("tools that write to Postgres", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("asks before replacing a policy document, but not before adding one", async () => {
+  it("says whether a policy document is added or replaced", async () => {
     const document = { title: "Returns", content: "Returns within 14 days." };
     query.mockResolvedValue([{ title: "Returns", passage_count: 7 }]);
     const replacing = await callStubbed("add_policy_document", document);
@@ -283,6 +283,7 @@ describe("tools that write to Postgres", () => {
 
     query.mockResolvedValue([]);
     const adding = await callStubbed("add_policy_document", document);
-    expect(adding.result.structuredContent.passageCount).toBe(1);
+    expect(adding.result.structuredContent.typeToConfirm).toBe("ADD");
+    expect(writes()).toEqual([]);
   });
 });

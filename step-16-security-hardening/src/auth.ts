@@ -1,5 +1,6 @@
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { jwt, organization } from "better-auth/plugins";
 import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
@@ -23,6 +24,13 @@ export function createAuth(env: Env, baseUrl: string) {
     },
     emailAndPassword: {
       enabled: true,
+    },
+    hooks: {
+      // Better Auth's own company endpoints would skip our rules: an admin could set
+      // their company's tier, or remove people without confirming. Our tools do this work.
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path.startsWith("/organization")) throw new APIError("NOT_FOUND");
+      }),
     },
     plugins: [
       organization(),

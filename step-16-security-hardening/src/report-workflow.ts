@@ -4,16 +4,18 @@ import {
   type WorkflowEvent,
   type WorkflowStep,
 } from "cloudflare:workers";
+import { NonRetryableError } from "cloudflare:workflows";
 import { z } from "zod";
+import { checkAuthority, currentTier } from "./authority.js";
 import { confirmAction, confirmationInput } from "./confirm.js";
 import { forTenant, resolveTenantDb } from "./db.js";
-import { verifyUserStillAuthorized } from "./imports.js";
 import {
   createTenantEnvelope,
   tenantKey,
   type TenantContext,
   type TenantEnvelope,
 } from "./tenant.js";
+import { reportId as reportIdSchema } from "./validation.js";
 
 export interface ReportWorkflowParams {
   envelope: TenantEnvelope;
@@ -39,6 +41,8 @@ export interface StoredReportMeta {
   status: string;
   /** Missing on reports started before this field existed. */
   requestedBy?: string;
+  /** Why the report stopped early, if it did. */
+  stoppedReason?: string;
   summary?: ReportSummary;
 }
 
@@ -48,52 +52,47 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
 > {
   async run(event: WorkflowEvent<ReportWorkflowParams>, step: WorkflowStep) {
     const { envelope, reportId, year } = event.payload;
+    const save = (meta: Pick<StoredReportMeta, "status" | "summary" | "stoppedReason">) =>
+      this.env.SETTINGS.put(
+        tenantKey(envelope.orgId, "report", reportId),
+        JSON.stringify({ reportId, orgId: envelope.orgId, year, requestedBy: envelope.userId, ...meta }),
+      );
+    // Called inside each step, right before it reads or writes for someone.
+    const requireAuthority = async (userId: string, needs: "member" | "admin") => {
+      const auth = await checkAuthority(this.env, { orgId: envelope.orgId, userId }, needs);
+      if (auth.authorized) return;
+      await save({ status: "stopped", stoppedReason: auth.reason });
+      throw new NonRetryableError(auth.reason);
+    };
 
     const summary: ReportSummary = await step.do(
       "compute-annual-summary",
       async (): Promise<ReportSummary> => {
-        const auth = await verifyUserStillAuthorized(this.env, envelope);
-        if (!auth.authorized) {
-          throw new Error(auth.reason ?? "User no longer authorized.");
-        }
-        const db = resolveTenantDb(this.env, envelope);
-        try {
-          const rows = await forTenant(db, envelope.orgId, async (tx) =>
-            tx.query(
-              `SELECT COUNT(DISTINCT o.id)::bigint AS order_count,
-                      COALESCE(SUM(oi.quantity * oi.unit_price_cents), 0)::bigint AS revenue_cents
-               FROM orders o
-               LEFT JOIN order_items oi ON oi.org_id = o.org_id AND oi.order_id = o.id
-               WHERE o.org_id = $1 AND EXTRACT(YEAR FROM o.order_date) = $2`,
-              [envelope.orgId, year],
-            ),
-          );
-          const row = rows[0];
-          return {
-            order_count: Number(row?.order_count ?? 0),
-            revenue_cents: Number(row?.revenue_cents ?? 0),
-            year,
-          };
-        } catch {
-          // Fallback summary when running in isolated unit tests without Postgres
-          return { order_count: 0, revenue_cents: 0, year };
-        }
+        await requireAuthority(envelope.userId, "member");
+        const db = resolveTenantDb(this.env, { tier: await currentTier(this.env, envelope.orgId) });
+        // If the query fails, the step fails and retries. It must never report zero sales.
+        const [row] = await forTenant(db, envelope.orgId, async (tx) =>
+          tx.query(
+            `SELECT COUNT(DISTINCT o.id)::bigint AS order_count,
+                    COALESCE(SUM(oi.quantity * oi.unit_price_cents), 0)::bigint AS revenue_cents
+             FROM orders o
+             LEFT JOIN order_items oi ON oi.org_id = o.org_id AND oi.order_id = o.id
+             WHERE o.org_id = $1 AND EXTRACT(YEAR FROM o.order_date) = $2`,
+            [envelope.orgId, year],
+          ),
+        );
+        if (!row) throw new Error("The sales summary query returned no row.");
+        return {
+          order_count: Number(row.order_count),
+          revenue_cents: Number(row.revenue_cents),
+          year,
+        };
       },
     );
 
     await step.do("save-awaiting-approval", async () => {
-      const meta: StoredReportMeta = {
-        reportId,
-        orgId: envelope.orgId,
-        year,
-        requestedBy: envelope.userId,
-        status: "waiting_approval",
-        summary,
-      };
-      await this.env.SETTINGS.put(
-        tenantKey(envelope.orgId, "report", reportId),
-        JSON.stringify(meta),
-      );
+      await requireAuthority(envelope.userId, "member");
+      await save({ status: "waiting_approval", summary });
     });
 
     const approval = await step.waitForEvent<ReportApprovalPayload>(
@@ -105,32 +104,9 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
     );
 
     await step.do("publish-report", async () => {
-      const approver = await this.env.AUTH_DB.prepare(
-        "SELECT role FROM member WHERE organizationId = ?1 AND userId = ?2 LIMIT 1",
-      )
-        .bind(envelope.orgId, approval.payload.approvedBy)
-        .first<{ role: string }>();
-
-      if (
-        !approver ||
-        (approver.role !== "admin" && approver.role !== "owner")
-      ) {
-        throw new Error("Approver is no longer an admin/owner in this company.");
-      }
-
-      const published: StoredReportMeta = {
-        reportId,
-        orgId: envelope.orgId,
-        year,
-        requestedBy: envelope.userId,
-        status: "published",
-        summary,
-      };
-      await this.env.SETTINGS.put(
-        tenantKey(envelope.orgId, "report", reportId),
-        JSON.stringify(published),
-      );
-      return published;
+      // Publishing is the approver's action, so their role now is what counts.
+      await requireAuthority(approval.payload.approvedBy, "admin");
+      await save({ status: "published", summary });
     });
 
     return { reportId, status: "published", summary };
@@ -148,7 +124,7 @@ export function registerWorkflowTools(
       title: "Start Annual Sales Report (Workflow)",
       description:
         "Start a durable SalesReportWorkflow for a given year and return its runId immediately.",
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         year: z.number().int().min(2020).max(2035).default(2026),
       }),
       annotations: {
@@ -196,8 +172,8 @@ export function registerWorkflowTools(
     {
       title: "Get Sales Report Status",
       description: "Check the status and summary of a SalesReportWorkflow run.",
-      inputSchema: z.object({
-        runId: z.string().trim().min(1).max(64),
+      inputSchema: z.strictObject({
+        runId: reportIdSchema,
       }),
       annotations: {
         readOnlyHint: true,
@@ -252,8 +228,8 @@ export function registerWorkflowTools(
       title: "Approve Sales Report (Admin Only)",
       description:
         "Send the approval event so a waiting SalesReportWorkflow publishes the report. Publishing can't be undone. Requires 'admin' or 'owner'. The user must confirm.",
-      inputSchema: z.object({
-        runId: z.string().trim().min(1).max(64),
+      inputSchema: z.strictObject({
+        runId: reportIdSchema,
         ...confirmationInput,
       }),
       annotations: {

@@ -53,14 +53,14 @@ describe("learn-mcp-step-12 Queues bulk import & runtime authority", () => {
       async runInTenantTransaction(_orgId, fn) {
         const tx: DbTransaction = {
           async query(sql, params = []) {
-            if (sql.includes("SELECT row_number FROM import_rows")) {
-              return insertedRows.has(Number(params[2])) ? [{ row_number: params[2] }] : [];
+            if (sql.includes("INSERT INTO import_rows")) {
+              const row = Number(params[2]);
+              if (insertedRows.has(row)) return [];
+              insertedRows.add(row);
+              return [{ row_number: row }];
             }
             if (sql.includes("FROM customers")) return [{ id: "cust-kf" }];
             if (sql.includes("FROM products")) return [{ id: "prod-rice", catalog_price_cents: 2500 }];
-            if (sql.includes("INSERT INTO import_rows")) {
-              insertedRows.add(Number(params[2]));
-            }
             if (sql.includes("SET status = 'cancelled'")) {
               cancelled = true;
             }

@@ -1,4 +1,4 @@
-import { forTenant, type TenantDbExecutor } from "./db.js";
+import { forTenant, type DbTransaction, type TenantDbExecutor } from "./db.js";
 
 export interface ListOrdersFilter {
   startDate?: string;
@@ -115,61 +115,94 @@ export async function getSalesSummary(
   });
 }
 
+export interface OrderInput {
+  customerId: string;
+  orderDate: string;
+  items: Array<{ productId: string; quantity: number }>;
+}
+
+type Failure = { ok: false; error: string };
+type PricedOrder = {
+  ok: true;
+  customerName: string;
+  totalCents: number;
+  lines: Array<{ productId: string; quantity: number; unitPriceCents: number }>;
+};
+type CreatedOrder = { ok: true; orderId: string; totalCents: number };
+
+/** Check the customer and every product before anything is written. */
+async function priceOrder(
+  tx: DbTransaction,
+  orgId: string,
+  input: OrderInput,
+): Promise<PricedOrder | Failure> {
+  const [customer] = await tx.query(
+    "SELECT id, name FROM customers WHERE org_id = $1 AND id = $2 LIMIT 1",
+    [orgId, input.customerId],
+  );
+  if (!customer) {
+    // Identical message whether missing or owned by another company
+    return {
+      ok: false,
+      error: `Resource not found: customer "${input.customerId}" does not exist.`,
+    };
+  }
+
+  const lines: PricedOrder["lines"] = [];
+  for (const { productId, quantity } of input.items) {
+    const [product] = await tx.query(
+      "SELECT id, catalog_price_cents FROM products WHERE org_id = $1 AND id = $2 LIMIT 1",
+      [orgId, productId],
+    );
+    if (!product) {
+      return { ok: false, error: `Resource not found: product "${productId}" does not exist.` };
+    }
+    lines.push({ productId, quantity, unitPriceCents: Number(product.catalog_price_cents) });
+  }
+  return {
+    ok: true,
+    customerName: String(customer.name),
+    totalCents: lines.reduce((sum, line) => sum + line.unitPriceCents * line.quantity, 0),
+    lines,
+  };
+}
+
+/** What an order would cost, for the confirmation. Writes nothing. */
+export async function previewOrder(
+  db: TenantDbExecutor,
+  orgId: string,
+  input: OrderInput,
+): Promise<PricedOrder | Failure> {
+  return forTenant(db, orgId, (tx) => priceOrder(tx, orgId, input));
+}
+
+/** Create an order inside a transaction the caller already opened. */
+export async function createOrderIn(
+  tx: DbTransaction,
+  orgId: string,
+  input: OrderInput,
+): Promise<CreatedOrder | Failure> {
+  const priced = await priceOrder(tx, orgId, input);
+  if (!priced.ok) return priced;
+
+  const orderId = `ORD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+  await tx.query(
+    "INSERT INTO orders (org_id, id, customer_id, order_date, status) VALUES ($1, $2, $3, $4, 'pending')",
+    [orgId, orderId, input.customerId, input.orderDate],
+  );
+  for (const line of priced.lines) {
+    await tx.query(
+      "INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price_cents) VALUES ($1, $2, $3, $4, $5)",
+      [orgId, orderId, line.productId, line.quantity, line.unitPriceCents],
+    );
+  }
+  return { ok: true, orderId, totalCents: priced.totalCents };
+}
+
 export async function createOrder(
   db: TenantDbExecutor,
   orgId: string,
-  input: {
-    customerId: string;
-    orderDate: string;
-    items: Array<{ productId: string; quantity: number }>;
-  },
-): Promise<{
-  ok: true;
-  orderId: string;
-  totalCents: number;
-} | {
-  ok: false;
-  error: string;
-}> {
-  return forTenant(db, orgId, async (tx) => {
-    const custRows = await tx.query(
-      "SELECT id FROM customers WHERE org_id = $1 AND id = $2 LIMIT 1",
-      [orgId, input.customerId],
-    );
-    if (custRows.length === 0) {
-      // Identical message whether missing or owned by another company
-      return {
-        ok: false,
-        error: `Resource not found: customer "${input.customerId}" does not exist.`,
-      };
-    }
-
-    const orderId = `ORD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-    await tx.query(
-      "INSERT INTO orders (org_id, id, customer_id, order_date, status) VALUES ($1, $2, $3, $4, 'pending')",
-      [orgId, orderId, input.customerId, input.orderDate],
-    );
-
-    let totalCents = 0;
-    for (const item of input.items) {
-      const prodRows = await tx.query(
-        "SELECT id, catalog_price_cents FROM products WHERE org_id = $1 AND id = $2 LIMIT 1",
-        [orgId, item.productId],
-      );
-      if (prodRows.length === 0) {
-        throw new Error(
-          `Resource not found: product "${item.productId}" does not exist.`,
-        );
-      }
-      const unitPrice = Number(prodRows[0].catalog_price_cents);
-      totalCents += unitPrice * item.quantity;
-
-      await tx.query(
-        "INSERT INTO order_items (org_id, order_id, product_id, quantity, unit_price_cents) VALUES ($1, $2, $3, $4, $5)",
-        [orgId, orderId, item.productId, item.quantity, unitPrice],
-      );
-    }
-
-    return { ok: true, orderId, totalCents };
-  });
+  input: OrderInput,
+): Promise<CreatedOrder | Failure> {
+  return forTenant(db, orgId, (tx) => createOrderIn(tx, orgId, input));
 }

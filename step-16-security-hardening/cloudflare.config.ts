@@ -15,6 +15,12 @@ export default defineConfig({
         maxRetries: 3,
         name: "order-imports-step-16-v2",
       }),
+      // Closes imports that kept failing, so nobody waits on them forever.
+      triggers.queue({
+        maxBatchSize: 10,
+        maxRetries: 3,
+        name: "order-imports-step-16-v2-dlq",
+      }),
       triggers.queue({
         maxBatchSize: 20,
         maxRetries: 3,

@@ -13,6 +13,7 @@ import {
   tenantKey,
   type TenantContext,
 } from "./tenant.js";
+import { reportId } from "./validation.js";
 
 export const TASK_STATUS_URI = "ui://stockroom/task-status.html";
 
@@ -62,7 +63,7 @@ export function registerTaskTools(
       title: "Generate Sales Report (MCP Task)",
       description:
         "Start a long-running sales report task backed by Cloudflare Workflows. If fullHistory is true, the user must confirm first.",
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         year: z.number().int().min(2020).max(2035).default(2026),
         fullHistory: z.boolean().default(false),
         ...confirmationInput,
@@ -130,8 +131,8 @@ export function registerTaskTools(
       title: "Get Task Status",
       description:
         "Poll an MCP task handle (backed by SalesReportWorkflow) after verifying tenant ownership.",
-      inputSchema: z.object({
-        taskId: z.string().trim().min(1).max(64),
+      inputSchema: z.strictObject({
+        taskId: reportId,
       }),
       annotations: {
         readOnlyHint: true,
@@ -190,8 +191,8 @@ export function registerTaskTools(
       title: "Cancel Task",
       description:
         "Permanently cancel a running sales report task. Only the person who started it or an admin can. The user must confirm.",
-      inputSchema: z.object({
-        taskId: z.string().trim().min(1).max(64),
+      inputSchema: z.strictObject({
+        taskId: reportId,
         ...confirmationInput,
       }),
       annotations: {

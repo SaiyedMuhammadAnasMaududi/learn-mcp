@@ -63,7 +63,7 @@ export function createTenantEnvelope(
   };
 }
 
-function parseTier(metadataJson: string | null): TenantTier {
+export function parseTier(metadataJson: string | null): TenantTier {
   if (!metadataJson) {
     return "shared";
   }

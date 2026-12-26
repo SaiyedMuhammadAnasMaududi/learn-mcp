@@ -1,7 +1,7 @@
 # Threat model: Stockroom MCP server (step 16)
 
 **Scope:** the `learn-mcp-step-16-v2` Worker and the stores it uses. **Reviewed:** 2026-12-26, before any hardening.
-**Status:** R2 (prompt 3) and R5 (prompt 4) are fixed, and R1 is partly fixed (prompt 3). The rest are open: prompts 5 and 6 fix them, and prompt 7 adds each fix and the test that proves it. The findings below describe the server as first reviewed.
+**Status:** R2, R4, R5, R6, R7, R8, R11, R12 and R14 are fixed, and R1 is partly fixed. R3, R9, R10, R13 and the rest of R1 are for prompt 6, and prompt 7 adds each fix and the test that proves it. The findings below describe the server as first reviewed.
 
 How each finding was checked:
 
@@ -109,6 +109,8 @@ The tier is read from the organization's `metadata`, and Better Auth's public `/
 
 **Direction:** keep the tier where customers can't write, and block or restrict the organization endpoints we don't use.
 
+**After prompt 5:** every `/api/auth/organization/*` endpoint answers 404 (`src/auth.ts`, tested in `tests/injection.test.ts`). An operator sets the tier in the database.
+
 ### R5. Missing and forgeable confirmations
 
 - `remove_member`, `cancel_task`, `clear_draft` and the overwriting tools ask for nothing.
@@ -125,7 +127,7 @@ Left over:
 
 - In the two-call fallback, the server can't tell whether the person or the model typed the word. The host's own approval prompt is the second line of defence.
 - A client that supports forms could still answer one itself. Confirmations protect against mistakes and a tricked model, not against a malicious client that the user approved (R1).
-- `create_order` and `submit_draft` add one order without a typed confirmation, and no tool can cancel an order. `update_company_settings` is easily set back, so it doesn't ask either.
+- `add_to_draft`, `subscribe_events` and starting a report don't ask. They only affect the user, or need an admin's approval later.
 
 ### R6. Prompt injection through stored text
 
@@ -135,17 +137,25 @@ Widgets are safer: React escapes the text, and none of them inserts raw HTML.
 
 **Direction:** escape or encode stored values, limit them to one line, and label them as untrusted. Rely on scopes, roles and confirmations to stop writes, not on the label.
 
+**After prompt 5:** tool results wrap records in `<untrusted_data>` as encoded JSON that can't close the tag, and the playbook skill does the same. The server's instructions tell the model to treat records as data. CSV cells must match strict formats and are never repeated in errors. `tests/injection.test.ts` plays a fully tricked model that calls every important write tool as an admin, and nothing is written.
+
+Left over: in the two-call fallback for older clients, a tricked model could supply the confirmation word itself. There, only the host's approval prompt stops it.
+
 ### R7. Authority at run time
 
 `verifyUserStillAuthorized` reads the user's role but never uses it, so a demotion has no effect. Imports check membership once per message of up to 10 rows, not before each order. The Workflow checks membership before reading sales, and correctly re-checks the approver's role before publishing.
 
 **Direction:** pass the required role to the check, and run it right before each write.
 
+**After prompt 5:** `checkAuthority` (`src/authority.ts`) runs before every imported order, before each Workflow step that reads or saves, and before each event is delivered. It uses the current role and tier. The one job with nobody behind it, `service:import-cleanup`, can only mark import rows as failed. Its limit is in code: it still uses the shared `stockroom_app` database role. Tested in `tests/background.test.ts`.
+
 ### R8. False zero reports
 
 If the sales query fails for any reason, `src/report-workflow.ts` catches the error and returns 0 orders and 0 revenue. An admin could then approve and publish it as real. The fallback exists only to help unit tests.
 
 **Direction:** let the step fail and retry, and give tests a stub database instead.
+
+**After prompt 5:** done. A failed query now fails the step, which retries.
 
 ### R9. No effective rate limits
 
@@ -167,11 +177,15 @@ Nothing records who called which tool, when, or with what result. After an incid
 - Two `submit_draft` calls at once can create two orders.
 - `allowOrderCreation: false` is saved and shown, but no tool enforces it.
 
+**After prompt 5:** all fixed. Shared rules are in `src/validation.ts` and are checked again on queue messages. An imported order and its "done" record are saved together, a draft can be submitted only once, and the setting is enforced everywhere, including mid-import.
+
 ### R12. Raw errors
 
 A failed database connection returned its internal message, `connection attempt failed`, to the client. Other database errors could reveal table or constraint names.
 
 **Direction:** log the detail with a request ID and return a plain message.
+
+**After prompt 5:** done in `src/structured-text.ts`.
 
 ### R13. Shared database password
 
@@ -184,6 +198,8 @@ The v2 Neon branch was copied from the branch the live servers use, so it has th
 Anyone can sign up with an email address they don't own, because it is never verified. An attacker who also gets hold of an invitation's ID, which can't be guessed, could join the company as the invited person.
 
 **Direction:** require a verified email for invitations, or turn invitations off until email sending exists.
+
+**After prompt 5:** invitations are off, because the organization endpoints are closed.
 
 ### R15. Cross-tenant access
 
