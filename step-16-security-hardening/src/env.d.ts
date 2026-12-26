@@ -7,8 +7,4 @@ declare global {
       USER_STATE: DurableObjectNamespace<UserState>;
     }
   }
-  interface Env {
-    DATABASE_URL?: string;
-    ENTERPRISE_DATABASE_URL?: string;
-  }
 }

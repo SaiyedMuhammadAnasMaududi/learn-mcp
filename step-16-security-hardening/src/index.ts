@@ -28,6 +28,7 @@ import {
   type EventQueueMessage,
 } from "./events.js";
 import { WIDGET_HTML } from "./generated/widgets.js";
+import { guardTools, type Caller } from "./guard.js";
 import {
   closeFailedImports,
   handleImportQueue,
@@ -73,6 +74,7 @@ export function createAppsServer(
   db: TenantDbExecutor,
   embedder: Embedder,
   skillsExt?: Awaited<ReturnType<typeof createTenantSkillsExtension>>,
+  caller: Caller = { clientId: "unknown", waitUntil: () => undefined },
 ): McpServer {
   const server = new McpServer({
     name: "learn-mcp-step-16-v2",
@@ -80,10 +82,16 @@ export function createAppsServer(
   },
   // Declare MCP Apps support, so hosts like Claude know to render our ui:// widgets.
   { capabilities: { extensions: { [EXTENSION_ID]: {} } }, instructions: UNTRUSTED_DATA_RULE });
+  // Limit and audit every tool. First, so it wraps everything below.
+  guardTools(server, env, tenant, db, caller);
   // Mark records as untrusted, hide internal errors, and copy JSON to text for Claude.
   protectToolResults(server);
   // Every tool below needs its scopes from TOOL_SCOPES.
-  enforceToolScopes(server);
+  enforceToolScopes(server, (tool) =>
+    console.warn(
+      JSON.stringify({ event: "scope_refused", orgId: tenant.orgId, actor: tenant.userId, clientId: caller.clientId, tool }),
+    ),
+  );
 
   if (skillsExt) {
     skillsExt.attach(server);
@@ -472,6 +480,7 @@ function authErrorResponse(
   message: string,
   options: { error?: "invalid_token" | "insufficient_scope"; scopes?: string[] } = {},
 ): Response {
+  console.warn(JSON.stringify({ event: "auth_refused", status, error: options.error }));
   const challenge = [
     `resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
     ...(options.error ? [`error="${options.error}"`] : []),
@@ -483,7 +492,12 @@ function authErrorResponse(
   );
 }
 
-async function handleMcp(request: Request, env: Env, origin: string): Promise<Response> {
+async function handleMcp(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  origin: string,
+): Promise<Response> {
   let tenant: TenantContext;
   let verified: VerifiedAccessToken;
   try {
@@ -512,7 +526,11 @@ async function handleMcp(request: Request, env: Env, origin: string): Promise<Re
   const embedder = createWorkersAiEmbedder(env.AI);
   const skillsExt = await createTenantSkillsExtension(env.SETTINGS, tenant.orgId);
   const handler = createMcpHandler(
-    () => createAppsServer(env, tenant, db, embedder, skillsExt),
+    () =>
+      createAppsServer(env, tenant, db, embedder, skillsExt, {
+        clientId: verified.clientId,
+        waitUntil: (work) => ctx.waitUntil(work),
+      }),
     { route: "/mcp" },
   );
 
@@ -528,6 +546,7 @@ export default {
   async fetch(
     request: Request,
     env: Env,
+    ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
     const origin = url.origin;
@@ -557,7 +576,7 @@ export default {
       return createAuth(env, origin).handler(request);
     }
 
-    if (url.pathname === "/mcp") return handleMcp(request, env, origin);
+    if (url.pathname === "/mcp") return handleMcp(request, env, ctx, origin);
 
     if (url.pathname === "/health") {
       return Response.json({ status: "ok", service: "learn-mcp-step-16-v2" });

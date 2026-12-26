@@ -9,6 +9,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { requireSecret } from "./secrets.js";
 import { tenantObjectName, type TenantContext } from "./tenant.js";
 
 /** Long enough to read and type, short enough that an old confirmation is useless. */
@@ -119,7 +120,7 @@ export async function confirmAction(
   const { tool, args, summary, typeToConfirm } = request;
   // One codec per call, because the SDK's context doesn't carry the tool's arguments.
   const codec = createRequestStateCodec<ConfirmationState>({
-    key: env.CONFIRMATION_KEY,
+    key: requireSecret(env, "CONFIRMATION_KEY"),
     ttlSeconds: CONFIRMATION_SECONDS,
     bind: () => confirmationBinding(tenant, tool, args),
   });

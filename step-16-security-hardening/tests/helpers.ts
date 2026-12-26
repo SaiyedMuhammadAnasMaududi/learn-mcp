@@ -2,12 +2,13 @@ import { env } from "cloudflare:test";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 import initialSql from "../migrations/0001_better_auth.sql?raw";
 import upgradeSql from "../migrations/0002_better_auth_1_7.sql?raw";
+import rateLimitSql from "../migrations/0003_rate_limit.sql?raw";
 
 export const ORIGIN = "https://example.com";
 export const ALL_SCOPES = "sales:read sales:write company:admin";
 
 /** Every auth migration without comments, ready to split on ";". */
-export const schemaSql = `${initialSql}\n${upgradeSql}`.replace(/^--.*$/gm, "");
+export const schemaSql = `${initialSql}\n${upgradeSql}\n${rateLimitSql}`.replace(/^--.*$/gm, "");
 
 export async function applyAuthMigrations(): Promise<void> {
   for (const statement of schemaSql.split(";").map((s) => s.trim()).filter(Boolean)) {

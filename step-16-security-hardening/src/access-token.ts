@@ -1,6 +1,8 @@
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 
+const KEY_GRACE_MS = 24 * 60 * 60 * 1000;
+
 /** The facts we trust from a verified access token. */
 export interface VerifiedAccessToken {
   userId: string;
@@ -27,13 +29,20 @@ export async function verifyAccessToken(
 ): Promise<VerifiedAccessToken | null> {
   if (token.split(".").length !== 3) return null;
 
-  const rows = await env.AUTH_DB.prepare("SELECT id, publicKey, alg FROM jwks").all<{
+  const rows = await env.AUTH_DB.prepare(
+    "SELECT id, publicKey, alg, expiresAt FROM jwks",
+  ).all<{
     id: string;
     publicKey: string;
     alg: string | null;
+    expiresAt: string | null;
   }>();
-  if (rows.results.length === 0) return null;
-  const keys = rows.results.map((row) => ({
+  // A replaced key signs nothing new, and its last tokens expired long before a day passes.
+  const live = rows.results.filter(
+    (row) => !row.expiresAt || Date.parse(row.expiresAt) + KEY_GRACE_MS > Date.now(),
+  );
+  if (live.length === 0) return null;
+  const keys = live.map((row) => ({
     ...(JSON.parse(row.publicKey) as Record<string, unknown>),
     kid: row.id,
     ...(row.alg ? { alg: row.alg } : {}),

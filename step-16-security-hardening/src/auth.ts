@@ -5,10 +5,18 @@ import { jwt, organization } from "better-auth/plugins";
 import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
 import { MCP_SCOPES } from "./scopes.js";
+import { requireSecret } from "./secrets.js";
 
 const IDENTITY_SCOPES = ["openid", "profile", "email", "offline_access"];
 /** Short, because a signed token can't be revoked before it expires. */
 const ACCESS_TOKEN_SECONDS = 15 * 60;
+const HOUR = 60 * 60;
+
+/** Better Auth can put an email in a message and user records in the details: log neither. */
+function safeLog(level: string, message: string): void {
+  const text = String(message).replace(/\S+@\S+/g, "[email]");
+  console.log(JSON.stringify({ event: "auth", level, message: text }));
+}
 
 export function createAuth(env: Env, baseUrl: string) {
   const db = new Kysely({
@@ -17,11 +25,25 @@ export function createAuth(env: Env, baseUrl: string) {
 
   return betterAuth({
     baseURL: baseUrl,
-    secret: env.BETTER_AUTH_SECRET || "dev-only-change-me-32-chars-min!!",
+    secret: requireSecret(env, "BETTER_AUTH_SECRET"),
     database: {
       db,
       type: "sqlite",
     },
+    logger: { level: "warn", log: safeLog },
+    // Counted per IP address, in D1 because Workers don't share memory.
+    rateLimit: {
+      enabled: true,
+      storage: "database",
+      window: 60,
+      max: 100,
+      customRules: {
+        "/sign-in/email": { window: 60, max: 10 },
+        "/sign-up/email": { window: HOUR, max: 10 },
+      },
+    },
+    // Set by Cloudflare itself, so a caller can't fake another address.
+    advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] } },
     emailAndPassword: {
       enabled: true,
     },
@@ -34,7 +56,8 @@ export function createAuth(env: Env, baseUrl: string) {
     },
     plugins: [
       organization(),
-      jwt(),
+      // Replace the token signing key every 90 days. access-token.ts drops old ones a day later.
+      jwt({ jwks: { rotationInterval: 90 * 24 * HOUR, gracePeriod: 24 * HOUR } }),
       oauthProvider({
         loginPage: "/sign-in",
         consentPage: "/consent",
@@ -43,6 +66,11 @@ export function createAuth(env: Env, baseUrl: string) {
         // Claude and ChatGPT register themselves (DCR), so they can never be pre-linked
         // to this /mcp resource. The issued token is still bound to it.
         enforcePerClientResources: false,
+        // Claude and ChatGPT call these from shared addresses, so not too tight.
+        rateLimit: {
+          register: { window: HOUR, max: 30 },
+          token: { window: 60, max: 60 },
+        },
         scopes: [...IDENTITY_SCOPES, ...MCP_SCOPES],
         resources: [
           {

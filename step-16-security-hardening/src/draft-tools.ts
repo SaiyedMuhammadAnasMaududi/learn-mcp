@@ -38,18 +38,6 @@ export function registerDraftTools(
     },
     async (args) => {
       const stub = getStub();
-      const rate = await stub.checkRateLimit();
-      if (!rate.allowed) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: `Rate limit exceeded. Try again in ${rate.retryAfterSec} second(s).`,
-            },
-          ],
-        };
-      }
       const added = await stub.addToDraft(args);
       if (!added.ok) return { isError: true, content: [{ type: "text", text: added.error }] };
       const { draft } = added;
@@ -149,18 +137,6 @@ export function registerDraftTools(
     },
     async ({ customerId, orderDate, ...confirmation }, ctx) => {
       const stub = getStub();
-      const rate = await stub.checkRateLimit();
-      if (!rate.allowed) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: `Rate limit exceeded. Try again in ${rate.retryAfterSec} second(s).`,
-            },
-          ],
-        };
-      }
 
       const draft = await stub.getDraft();
       if (!draft || draft.items.length === 0) {

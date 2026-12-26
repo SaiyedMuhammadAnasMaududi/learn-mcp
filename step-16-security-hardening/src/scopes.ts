@@ -1,4 +1,4 @@
-import { requireScopes, type McpServer } from "@modelcontextprotocol/server";
+import { requireScopes, type McpServer, type ScopeChallengeHandler } from "@modelcontextprotocol/server";
 
 /** What a token may do. The user's role in the database is checked separately. */
 export const READ = "sales:read";
@@ -52,16 +52,22 @@ export const TOOL_SCOPES: Readonly<Record<string, ScopeList>> = {
  * Attach requireScopes to every tool registered after this call. The SDK runs
  * it before the tool and answers HTTP 403 insufficient_scope when it fails.
  */
-export function enforceToolScopes(server: McpServer): void {
+export function enforceToolScopes(server: McpServer, onRefused?: (tool: string) => void): void {
   // registerTool has several generic overloads; only the config (2nd argument) changes.
   const target = server as unknown as { registerTool: (...args: unknown[]) => unknown };
   const original = target.registerTool.bind(server);
   target.registerTool = (name, config, ...rest) => {
     const scopes = TOOL_SCOPES[String(name)];
     if (!scopes) throw new Error(`Tool "${String(name)}" has no entry in TOOL_SCOPES.`);
+    const check = requireScopes(...scopes);
+    const scopeChallenge: ScopeChallengeHandler = async (context) => {
+      const challenge = await check(context);
+      if (challenge) onRefused?.(String(name));
+      return challenge;
+    };
     return original(
       name,
-      { ...(config as object), scopeChallenge: requireScopes(...scopes) },
+      { ...(config as object), scopeChallenge },
       ...rest,
     );
   };

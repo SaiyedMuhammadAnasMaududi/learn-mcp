@@ -1,7 +1,7 @@
 # Threat model: Stockroom MCP server (step 16)
 
 **Scope:** the `learn-mcp-step-16-v2` Worker and the stores it uses. **Reviewed:** 2026-12-26, before any hardening.
-**Status:** R2, R4, R5, R6, R7, R8, R11, R12 and R14 are fixed, and R1 is partly fixed. R3, R9, R10, R13 and the rest of R1 are for prompt 6, and prompt 7 adds each fix and the test that proves it. The findings below describe the server as first reviewed.
+**Status:** R2 to R14 are fixed, R1 is reduced, and R15 still needs its remaining proof (prompt 7). The findings below describe the server as first reviewed, and each "After prompt" note says what changed and what is left over.
 
 How each finding was checked:
 
@@ -85,7 +85,7 @@ Anyone can register an OAuth client without signing in. A test registered one ca
 
 **Direction:** show the registered client name as unverified, the redirect hostname and the real permissions. Prefer Client ID Metadata Documents and limit open registration.
 
-**After prompt 3:** the consent page shows the name as unverified, the redirect host and the real permissions (`tests/oauth-flow.test.ts`). Open: registration is still unlimited (R9).
+**After prompt 3:** the consent page shows the name as unverified, the redirect host and the real permissions (`tests/oauth-flow.test.ts`). Registration is limited per address since prompt 6. Left over: a user can still approve a fake app, so the page's wording is the main defence.
 
 ### R2. Weak token checks and no scopes
 
@@ -102,6 +102,8 @@ The only scopes are `openid`, `profile`, `email` and `offline_access`, so every 
 `src/auth.ts:14` uses a fixed string when `BETTER_AUTH_SECRET` is missing or empty. That string is in a public repository, so anyone could forge signed sign-in data on a server that uses it.
 
 **Direction:** refuse to start without a strong secret.
+
+**After prompt 6:** `src/secrets.ts` stops with an error if a secret is missing, short or still the example text. Tested in `tests/limits-audit.test.ts`.
 
 ### R4. Self-service enterprise tier
 
@@ -163,11 +165,28 @@ Only `add_to_draft` and `submit_draft` are limited. Imports, orders, searches, d
 
 **Direction:** per-user limits in the Durable Object, a company-wide limit on costly tools, and stored limits for sign-in, sign-up and registration.
 
+**After prompt 6:** done, and tested in `tests/limits-audit.test.ts`.
+
+| What | Limit |
+|---|---|
+| Tools that read | 120 a minute per user |
+| Tools that write | 30 a minute per user (a confirmed action uses 2) |
+| Costly tools (search, imports, policies, reports) | 20 a minute per user, 500 a day per company |
+| Sign-in | 10 a minute per address |
+| Sign-up | 10 an hour per address |
+| App registration | 30 an hour per address |
+
+Left over: requests that call no tool, such as reading a skill, aren't limited. An attacker with many addresses can still guess slowly.
+
 ### R10. No audit log
 
 Nothing records who called which tool, when, or with what result. After an incident we couldn't say who removed a member or approved a report.
 
 **Direction:** log user, company, tool, time and result, with no secrets or full personal data.
+
+**After prompt 6:** every tool call that runs writes a row to `audit_log` in the company's own database, and a log line: company, user ID, app, tool, the ID acted on, result, time and duration. No names, emails, arguments or results are stored. The app can add and read rows but can't change or delete them, checked against the real v2 databases. Refused tokens, missing scopes and rate-limited calls are log lines only, so a flood of them can't fill the database.
+
+Left over: if the database is down, the row is lost but the log line remains. Rows are kept until the database owner deletes them, so decide how long you need them.
 
 ### R11. Input checks and repeated work
 
@@ -193,6 +212,8 @@ The v2 Neon branch was copied from the branch the live servers use, so it has th
 
 **Direction:** give the v2 branch its own password, and document how to rotate each secret.
 
+**After prompt 6:** done on 2026-12-26. The old password no longer opens the v2 branch, and the live servers' password is unchanged. The owner role wasn't changed. It is used only for migrations and isn't stored in the project.
+
 ### R14. Unverified email
 
 Anyone can sign up with an email address they don't own, because it is never verified. An attacker who also gets hold of an invitation's ID, which can't be guessed, could join the company as the invited person.
@@ -215,6 +236,29 @@ This is the most damaging failure, but today's defences are layered and sound. T
 - User tokens are never passed to another service.
 - Sign-in and consent pages can't be framed or cached.
 - Skill results are marked private, so shared caches don't store them.
+
+## Secrets and how to rotate them
+
+Rotate a secret at once if it may have leaked, and otherwise about every 90 days. Type new values only in your own terminal or a dashboard. Never put them in chat, code or Git. To make a random value:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+| Secret | Protects | How to rotate | What users notice |
+|---|---|---|---|
+| `BETTER_AUTH_SECRET` | Sign-in cookies and the stored signing key | 1. `npx cf workers secrets update BETTER_AUTH_SECRET`. 2. Straight after, run `DELETE FROM jwks` in the v2 D1 database, because the old signing key can't be read with the new secret. A new key is made on the next sign-in. | Apps renew their access; some people sign in again |
+| `CONFIRMATION_KEY` | Confirmations | `npx cf workers secrets update CONFIRMATION_KEY` | Confirmations waiting at that moment must be started again |
+| Token signing key (`jwks` table) | Access tokens | Automatic every 90 days. If it leaks, run `DELETE FROM jwks`. | Apps renew their access |
+| `stockroom_app` password | Business data | 1. In Neon, choose the **step-16-v2** branch and reset the role's password. 2. Edit both `learn-mcp-step-16-v2` Hyperdrive configs with the new one, keeping caching off. 3. Update `.dev.vars`. | Errors between steps 1 and 2, so do them together |
+| Database owner password | Everything in the database | Reset `neondb_owner` on the same branch in Neon. Nothing stores it. | Nothing |
+| `cf`, Wrangler and Neon sign-ins on your computer | Your accounts | Sign out and in again, and remove old sessions in each dashboard | Nothing |
+
+Always check the branch name in Neon first: resetting a password on `production` breaks the live servers.
+
+The rotation of `BETTER_AUTH_SECRET` is tested in `tests/limits-audit.test.ts`, and the `stockroom_app` one was done for real on the v2 branch.
+
+**Where secrets were looked for (2026-12-26):** all tracked files, the whole Git history, the built widgets, logs, errors and tool results. None were found.
 
 ## Must fix before the first deploy
 

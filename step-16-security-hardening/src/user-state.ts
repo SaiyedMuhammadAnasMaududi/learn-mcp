@@ -29,39 +29,29 @@ interface RateLimitState {
 
 const MAX_DRAFT_ITEMS = 50;
 const DRAFT_KEY = "draft_order";
-const RATE_KEY = "rate_limit";
 const CONFIRMATIONS_KEY = "used_confirmations";
 const SUBS_KEY = "event_subscriptions";
 const EVENTS_KEY = "recent_events";
 const ONE_DAY_MS = 86_400_000;
-const RATE_WINDOW_MS = 60_000;
-const RATE_MAX_WRITES = 20;
 
 export class UserState extends DurableObject<Env> {
-  async checkRateLimit(limit = RATE_MAX_WRITES): Promise<{
-    allowed: boolean;
-    remaining: number;
-    retryAfterSec: number;
-  }> {
+  /** Count one call against a limit. retryAfterSec is 0 when it is allowed. */
+  async consumeRate(
+    bucket: string,
+    limit: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; retryAfterSec: number }> {
+    const key = `rate:${bucket}`;
     const now = Date.now();
-    const current = await this.ctx.storage.get<RateLimitState>(RATE_KEY);
-
-    if (!current || now - current.windowStartMs >= RATE_WINDOW_MS) {
-      await this.ctx.storage.put(RATE_KEY, { windowStartMs: now, count: 1 });
-      return { allowed: true, remaining: limit - 1, retryAfterSec: 0 };
-    }
-
+    const saved = await this.ctx.storage.get<RateLimitState>(key);
+    const current =
+      saved && now - saved.windowStartMs < windowMs ? saved : { windowStartMs: now, count: 0 };
     if (current.count >= limit) {
-      const retryAfterSec = Math.max(
-        1,
-        Math.ceil((current.windowStartMs + RATE_WINDOW_MS - now) / 1000),
-      );
-      return { allowed: false, remaining: 0, retryAfterSec };
+      const waitMs = current.windowStartMs + windowMs - now;
+      return { allowed: false, retryAfterSec: Math.max(1, Math.ceil(waitMs / 1000)) };
     }
-
-    const next = { windowStartMs: current.windowStartMs, count: current.count + 1 };
-    await this.ctx.storage.put(RATE_KEY, next);
-    return { allowed: true, remaining: limit - next.count, retryAfterSec: 0 };
+    await this.ctx.storage.put(key, { ...current, count: current.count + 1 });
+    return { allowed: true, retryAfterSec: 0 };
   }
 
   /** Record a confirmation as used. Returns false if it already was. */

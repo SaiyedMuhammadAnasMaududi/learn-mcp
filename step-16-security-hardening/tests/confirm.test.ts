@@ -1,6 +1,6 @@
 import { createRequestStateCodec } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
-import { env, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { beforeEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { confirmationBinding } from "../src/confirm.js";
 import type { TenantDbExecutor } from "../src/db.js";
@@ -86,6 +86,9 @@ async function expectRefused(response: Json): Promise<void> {
 
 beforeAll(applyAuthMigrations);
 beforeEach(async () => {
+  // These tests make more calls a minute than one person may, so start each with a fresh count.
+  const stub = env.USER_STATE.get(env.USER_STATE.idFromName("org:org-a:user:u-ada"));
+  await runInDurableObject(stub, (_object, state) => state.storage.delete("rate:write"));
   const now = new Date().toISOString();
   await env.AUTH_DB.batch([
     env.AUTH_DB.prepare("DELETE FROM member"),
@@ -263,7 +266,7 @@ describe("tools that write to Postgres", () => {
       ),
     );
   };
-  const writes = () => query.mock.calls.filter(([sql]) => /INSERT|UPDATE|DELETE/.test(String(sql)));
+  const writes = () => query.mock.calls.filter(([sql]) => /INSERT|UPDATE|DELETE/.test(String(sql)) && !String(sql).includes("audit_log"));
 
   beforeEach(() => query.mockReset());
 

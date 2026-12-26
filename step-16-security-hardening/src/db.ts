@@ -60,8 +60,8 @@ export function resolveTenantDb(
 ): TenantDbExecutor {
   const conn =
     tenant.tier === "enterprise"
-      ? env.HYPERDRIVE_ENTERPRISE?.connectionString ?? env.ENTERPRISE_DATABASE_URL
-      : env.HYPERDRIVE?.connectionString ?? env.DATABASE_URL;
+      ? env.HYPERDRIVE_ENTERPRISE?.connectionString
+      : env.HYPERDRIVE?.connectionString;
 
   if (!conn) {
     throw new Error(

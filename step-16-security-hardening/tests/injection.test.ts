@@ -64,7 +64,7 @@ const tool = (name: string, args: Record<string, unknown> = {}) =>
   mcp("tools/call", { name, arguments: args });
 
 const allText = (res: Json): string => res.result.content.map((c: Json) => c.text).join("\n");
-const sqlWrites = () => query.mock.calls.filter(([sql]) => /^\s*(INSERT|UPDATE|DELETE)/.test(String(sql)));
+const sqlWrites = () => query.mock.calls.filter(([sql]) => /^\s*(INSERT|UPDATE|DELETE)/.test(String(sql)) && !String(sql).includes("audit_log"));
 
 beforeAll(async () => {
   await applyAuthMigrations();

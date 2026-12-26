@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { checkAuthority, currentTier, IMPORT_CLEANUP_SERVICE } from "./authority.js";
 import { getCompanySettings, ORDERS_DISABLED } from "./company-tools.js";
+import { insertAudit } from "./audit.js";
 import { confirmAction, confirmationInput } from "./confirm.js";
 import { forTenant, resolveTenantDb, type TenantDbExecutor } from "./db.js";
 import { createOrderIn } from "./sales.js";
@@ -355,6 +356,13 @@ export async function recordFailedRows(
       ],
     );
     await tx.query(SET_STATUS_SQL, [orgId, msg.importId]);
+    await insertAudit(tx, {
+      orgId,
+      actor: IMPORT_CLEANUP_SERVICE,
+      tool: "record_failed_rows",
+      target: msg.importId,
+      result: "ok",
+    });
   });
 }
 
