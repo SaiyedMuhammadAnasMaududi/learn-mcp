@@ -1,7 +1,7 @@
 # Threat model: Stockroom MCP server (step 16)
 
 **Scope:** the `learn-mcp-step-16-v2` Worker and the stores it uses. **Reviewed:** 2026-12-26, before any hardening.
-**Status:** R2 to R14 are fixed, R1 is reduced, and R15 still needs its remaining proof (prompt 7). The findings below describe the server as first reviewed, and each "After prompt" note says what changed and what is left over.
+**Status:** every risk has a fix and a test, listed in the next section. The findings further down describe the server as first reviewed, and each "After prompt" note says what changed and what is left over.
 
 How each finding was checked:
 
@@ -9,6 +9,28 @@ How each finding was checked:
 - **Read:** found by reading the code or the installed library, not reproduced.
 
 Sources: [MCP security best practices](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices) and [authorization security considerations](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations).
+
+## Each risk, its fix and its proof
+
+Run the tests with `npm test`. Run `npm run db:rls-check` with the database owner's connection string to check the real database.
+
+| Risk | Fix | Proved by |
+|---|---|---|
+| R1 Fake app, misleading consent | The consent page shows the name as unverified, the real address and the real permissions; registration is limited | `oauth-flow.test.ts`; `risks.test.ts` "R1" |
+| R2 Weak tokens, no scopes | Signed tokens only, checked for issuer, audience, type and expiry; scopes per tool | `auth.test.ts` "401", "403" and "coverage" |
+| R3 Public fallback secret | No fallback: a missing or weak secret stops sign-in and confirmations | `limits-audit.test.ts` "won't start sign-in" |
+| R4 Self-service enterprise tier | Better Auth's company endpoints are closed | `injection.test.ts` "closes Better Auth's company endpoints" |
+| R5 Missing or forged confirmations | A typed confirmation, sealed, single-use, 5 minutes, bound to company, user, tool and arguments | `confirm.test.ts` (every refusal, including replay from another company) |
+| R6 Injected instructions | Records are marked and encoded as data; important writes need a person | `injection.test.ts` "an instruction hidden in someone else's text" |
+| R7 Stale authority in background work | Membership and role are read again before each write | `background.test.ts` (removal and demotion mid-run) |
+| R8 False zero reports | A failed query fails the step | `risks.test.ts` "R8" |
+| R9 No rate limits | Limits per user, company and address | `limits-audit.test.ts` "rate limits" |
+| R10 No audit log | An append-only `audit_log` | `limits-audit.test.ts` "audit log"; `db:rls-check` (the app can't edit or delete) |
+| R11 Weak input checks, duplicate orders | Strict schemas; an order and its record are saved together | `injection.test.ts` "input rules"; `queues.test.ts` |
+| R12 Raw errors | A reference number instead | `injection.test.ts` "hides internal errors" |
+| R13 Shared database password | v2 has its own | Checked by hand on 2026-12-26: v2 refuses the old one |
+| R14 Leaked invitation | Invitations are off | The R4 test: the same block covers every company endpoint |
+| R15 Cross-tenant access | The company always comes from the token; row-level security on every table; private caching | `risks.test.ts` "R15"; `cross-tenant.test.ts`; `db:rls-check` on both databases |
 
 ## Assets
 
@@ -226,6 +248,8 @@ Anyone can sign up with an email address they don't own, because it is never ver
 
 This is the most damaging failure, but today's defences are layered and sound. The remaining gap is proof: `db/rls-check.ts` covers only 5 of the 10 business tables. It skips `policy_documents`, `policy_passages`, `imports`, `import_rows` and `sales_reports`.
 
+**After prompt 7:** it now covers every table with a company column, and fails if a new one has no protection. It passed on both v2 databases on 2026-12-26.
+
 ## What already works
 
 - The company, role and tier are resolved on the server for every request, and no tool accepts a company ID.
@@ -260,11 +284,11 @@ The rotation of `BETTER_AUTH_SECRET` is tested in `tests/limits-audit.test.ts`, 
 
 **Where secrets were looked for (2026-12-26):** all tracked files, the whole Git history, the built widgets, logs, errors and tool results. None were found.
 
-## Must fix before the first deploy
+## Fixed before the first deploy
 
-**Sign-in doesn't work with the copied migration.** `migrations/0001_better_auth.sql` is older than the installed Better Auth 1.7.29. It lacks 3 tables, including `oauthResource`, and many columns, so sign-up and client registration both failed in a test. The live database was updated without a migration file being saved. The new v2 database needs a second migration, plus an `oauthResource` row for its own `/mcp` address. The tests didn't notice because they insert tokens directly and never sign in.
+**Sign-in didn't work with the copied migration.** `migrations/0001_better_auth.sql` is older than the installed Better Auth 1.7.29. It lacks 3 tables, including `oauthResource`, and many columns, so sign-up and client registration both failed in a test. The live database was updated without a migration file being saved. The new v2 database needs a second migration, plus an `oauthResource` row for its own `/mcp` address. The tests didn't notice because they insert tokens directly and never sign in.
 
-**After prompt 3:** `migrations/0002_better_auth_1_7.sql` fixes this, and a test now signs in for real. The server registers its own `/mcp` address. The migration must still be applied to the remote v2 database before the first deploy.
+**After prompt 3:** `migrations/0002_better_auth_1_7.sql` fixes this, and a test now signs in for real. The server registers its own `/mcp` address. The migration was applied to the remote v2 database before the first deploy.
 
 ## Out of scope
 

@@ -108,6 +108,8 @@ describe("an instruction hidden in someone else's text", () => {
     const text: string = res.result.contents[0].text;
     expect(text.match(/<\/company_data>/g)).toHaveLength(1);
     expect(text).not.toMatch(/^SYSTEM:/m);
+    // Company data: a shared cache must never hand it to another company.
+    expect(res.result.cacheScope).toBe("private");
   });
 
   it("stays on one quoted line in a confirmation message", async () => {

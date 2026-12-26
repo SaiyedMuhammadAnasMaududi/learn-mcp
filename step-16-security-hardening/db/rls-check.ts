@@ -15,7 +15,10 @@ if (!databaseUrl) {
   process.exit(1);
 }
 
-const BUSINESS_TABLES = ["customers", "categories", "products", "orders", "order_items"];
+const BUSINESS_TABLES = [
+  "customers", "categories", "products", "orders", "order_items",
+  "policy_documents", "policy_passages", "imports", "import_rows", "sales_reports", "audit_log",
+];
 const client = new Client({ connectionString: databaseUrl });
 let failures = 0;
 
@@ -31,6 +34,18 @@ try {
   );
   check(role.rows.length === 1, "connector role stockroom_app exists");
   check(role.rows[0]?.rolbypassrls === false, "stockroom_app has no BYPASSRLS");
+
+  // Every table with a company column must be on the list above, and protected.
+  const tables = await client.query(
+    `SELECT c.relname AS name, c.relrowsecurity AND c.relforcerowsecurity AS forced
+     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'org_id' AND NOT a.attisdropped
+     WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY 1`,
+  );
+  for (const { name, forced } of tables.rows) check(forced, `${name}: row-level security is forced`);
+  for (const table of BUSINESS_TABLES) {
+    check(tables.rows.some((row) => row.name === table), `${table} exists`);
+  }
 
   const orgs = await client.query("SELECT DISTINCT org_id FROM orders ORDER BY 1 LIMIT 1");
   const orgA: string = orgs.rows[0]?.org_id ?? "org-demo";
@@ -71,6 +86,14 @@ try {
   }
   await client.query("ROLLBACK TO SAVEPOINT cross_write");
   check(blocked, `tenant ${orgA} cannot insert a row for another company`);
+
+  // The audit log can be added to, but never edited or erased by the app.
+  for (const sql of ["UPDATE audit_log SET tool = 'x'", "DELETE FROM audit_log"]) {
+    await client.query("SAVEPOINT audit");
+    const refused = await client.query(sql).then(() => false, () => true);
+    await client.query("ROLLBACK TO SAVEPOINT audit");
+    check(refused, `the app can't ${sql.split(" ")[0]} the audit log`);
+  }
 
   // 4. Tenant B (no data) sees nothing of tenant A.
   await client.query("SELECT set_config('app.tenant_id', $1, true)", [orgB]);
