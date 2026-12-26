@@ -1,4 +1,5 @@
-import { verifyAccessToken } from "./access-token.js";
+import { verifyAccessToken, type VerifiedAccessToken } from "./access-token.js";
+
 export type TenantTier = "shared" | "enterprise";
 
 export interface TenantContext {
@@ -19,6 +20,14 @@ export class UnauthorizedError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "UnauthorizedError";
+  }
+}
+
+/** The token is genuine, but this user may not use this company. */
+export class ForbiddenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ForbiddenError";
   }
 }
 
@@ -66,62 +75,47 @@ function parseTier(metadataJson: string | null): TenantTier {
   }
 }
 
-/**
- * Resolve { orgId, userId, role, tier } once per request from the verified
- * Bearer token and D1 membership + organization tables.
- */
-export async function resolveTenantContext(
-  request: Request,
-  env: Env,
-): Promise<TenantContext> {
-  const authHeader = request.headers.get("Authorization");
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    throw new UnauthorizedError("Missing Bearer token.");
-  }
-
-  const token = authHeader.slice("Bearer ".length).trim();
+/** Check the request's Bearer token (issuer, audience, type, expiry). Throws a 401 error. */
+export async function authenticate(request: Request, env: Env): Promise<VerifiedAccessToken> {
+  const token = /^Bearer +(\S+)$/i.exec(request.headers.get("Authorization") ?? "")?.[1];
   if (!token) {
-    throw new UnauthorizedError("Empty Bearer token.");
+    throw new UnauthorizedError("Missing Bearer token. Connect to Stockroom and sign in.");
   }
-
   const verified = await verifyAccessToken(token, env, new URL(request.url).origin);
   if (!verified) {
-    throw new UnauthorizedError("Invalid, expired or unknown access token.");
+    throw new UnauthorizedError(
+      "The access token is invalid, expired or was issued for another server. Sign in again.",
+    );
   }
-  const tokenRow = { userId: verified.userId, referenceId: verified.orgId };
+  return verified;
+}
 
-  const row = tokenRow.referenceId
-    ? await env.AUTH_DB.prepare(
-        `SELECT m.organizationId, m.role, o.metadata
-         FROM member m
-         JOIN organization o ON o.id = m.organizationId
-         WHERE m.userId = ?1 AND m.organizationId = ?2
-         LIMIT 1`,
-      )
-        .bind(tokenRow.userId, tokenRow.referenceId)
-        .first<{ organizationId: string; role: string; metadata: string | null }>()
-    : await env.AUTH_DB.prepare(
-        `SELECT m.organizationId, m.role, o.metadata
-         FROM member m
-         JOIN organization o ON o.id = m.organizationId
-         WHERE m.userId = ?1
-         ORDER BY m.createdAt ASC
-         LIMIT 1`,
-      )
-        .bind(tokenRow.userId)
-        .first<{ organizationId: string; role: string; metadata: string | null }>();
+/**
+ * Resolve { orgId, userId, role, tier } once per request. The token says which
+ * user and company; the database says whether that is still true, and the role.
+ */
+export async function resolveTenantContext(
+  verified: VerifiedAccessToken,
+  env: Env,
+): Promise<TenantContext> {
+  const row = await env.AUTH_DB.prepare(
+    `SELECT m.organizationId, m.role, o.metadata
+     FROM member m
+     JOIN organization o ON o.id = m.organizationId
+     WHERE m.userId = ?1 AND m.organizationId = ?2
+     LIMIT 1`,
+  )
+    .bind(verified.userId, verified.orgId)
+    .first<{ organizationId: string; role: string; metadata: string | null }>();
 
   if (!row) {
-    throw new UnauthorizedError("User is not a member of the requested company.");
+    throw new ForbiddenError("You are not a member of this company.");
   }
-
-  const role =
-    row.role === "owner" || row.role === "admin" ? row.role : "member";
 
   return {
     orgId: row.organizationId,
-    userId: tokenRow.userId,
-    role,
+    userId: verified.userId,
+    role: row.role === "owner" || row.role === "admin" ? row.role : "member",
     tier: parseTier(row.metadata),
   };
 }

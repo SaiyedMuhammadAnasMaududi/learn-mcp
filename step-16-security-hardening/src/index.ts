@@ -1,4 +1,6 @@
 import { EXTENSION_ID } from "@modelcontextprotocol/ext-apps/server";
+import { toAuthInfo, type VerifiedAccessToken } from "./access-token.js";
+import { DEFAULT_SCOPES, enforceToolScopes, MCP_SCOPES, READ } from "./scopes.js";
 import { includeStructuredContentAsText } from "./structured-text.js";
 import { consentPage, signInPage } from "./oauth-pages.js";
 import {
@@ -47,6 +49,8 @@ import {
   saveCompanyPlaybook,
 } from "./skills.js";
 import {
+  authenticate,
+  ForbiddenError,
   resolveTenantContext,
   UnauthorizedError,
   type TenantContext,
@@ -74,6 +78,8 @@ export function createAppsServer(
   { capabilities: { extensions: { [EXTENSION_ID]: {} } } });
   // Claude reads only text content: also send structuredContent as JSON text.
   includeStructuredContentAsText(server);
+  // Every tool below needs its scopes from TOOL_SCOPES.
+  enforceToolScopes(server);
 
   if (skillsExt) {
     skillsExt.attach(server);
@@ -417,13 +423,62 @@ export function createAppsServer(
   return server;
 }
 
-function unauthorizedResponse(origin: string, message: string): Response {
-  return new Response(JSON.stringify({ error: "unauthorized", message }), {
-    status: 401,
-    headers: {
-      "Content-Type": "application/json",
-      "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"${message.startsWith("Missing") ? "" : ', error="invalid_token"'}`,
-    },
+/** RFC 6750 error: the header tells the client what to do, the body tells the person. */
+function authErrorResponse(
+  origin: string,
+  status: 401 | 403,
+  message: string,
+  options: { error?: "invalid_token" | "insufficient_scope"; scopes?: string[] } = {},
+): Response {
+  const challenge = [
+    `resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
+    ...(options.error ? [`error="${options.error}"`] : []),
+    ...(options.scopes ? [`scope="${options.scopes.join(" ")}"`] : []),
+  ];
+  return Response.json(
+    { error: options.error ?? (status === 401 ? "unauthorized" : "forbidden"), message },
+    { status, headers: { "WWW-Authenticate": `Bearer ${challenge.join(", ")}` } },
+  );
+}
+
+async function handleMcp(request: Request, env: Env, origin: string): Promise<Response> {
+  let tenant: TenantContext;
+  let verified: VerifiedAccessToken;
+  try {
+    verified = await authenticate(request, env);
+    // Resources and skills hold company data too, so nothing works without READ.
+    if (!verified.scopes.includes(READ)) {
+      return authErrorResponse(origin, 403, `This connection needs the ${READ} permission.`, {
+        error: "insufficient_scope",
+        scopes: DEFAULT_SCOPES,
+      });
+    }
+    tenant = await resolveTenantContext(verified, env);
+  } catch (err) {
+    if (err instanceof UnauthorizedError) {
+      return authErrorResponse(origin, 401, err.message, {
+        ...(request.headers.has("Authorization") ? { error: "invalid_token" as const } : {}),
+        scopes: DEFAULT_SCOPES,
+      });
+    }
+    // Signing in again can't fix this, so the header carries no error code to retry on.
+    if (err instanceof ForbiddenError) return authErrorResponse(origin, 403, err.message);
+    throw err;
+  }
+
+  const db = resolveTenantDb(env, tenant);
+  const embedder = createWorkersAiEmbedder(env.AI);
+  const skillsExt = await createTenantSkillsExtension(env.SETTINGS, tenant.orgId);
+  const handler = createMcpHandler(
+    () => createAppsServer(env, tenant, db, embedder, skillsExt),
+    { route: "/mcp" },
+  );
+
+  // The token has done its job: tools get the verified facts, never the token itself.
+  const headers = new Headers(request.headers);
+  headers.delete("Authorization");
+  return handler.fetch(new Request(request, { headers }), {
+    authInfo: toAuthInfo(verified, origin),
   });
 }
 
@@ -431,59 +486,36 @@ export default {
   async fetch(
     request: Request,
     env: Env,
-    ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(request.url);
     const origin = url.origin;
-    const auth = createAuth(env, origin);
 
     if (url.pathname === "/.well-known/oauth-protected-resource" || url.pathname === "/.well-known/oauth-protected-resource/mcp") {
       return Response.json({
         resource: `${origin}/mcp`,
         authorization_servers: [`${origin}/api/auth`],
-        scopes_supported: ["openid", "profile", "email", "offline_access"],
+        scopes_supported: MCP_SCOPES,
         bearer_methods_supported: ["header"],
       });
     }
 
     // RFC 8414: metadata for issuer <origin>/api/auth lives at this path-suffixed URL; the bare path is kept for older clients.
     if (url.pathname === "/.well-known/oauth-authorization-server" || url.pathname === "/.well-known/oauth-authorization-server/api/auth") {
-      return oauthProviderAuthServerMetadata(auth)(request);
+      return oauthProviderAuthServerMetadata(createAuth(env, origin))(request);
     }
 
     if (url.pathname === "/.well-known/openid-configuration" || url.pathname === "/.well-known/openid-configuration/api/auth") {
-      return oauthProviderOpenIdConfigMetadata(auth)(request);
+      return oauthProviderOpenIdConfigMetadata(createAuth(env, origin))(request);
     }
 
     // Pages Better Auth's OAuth provider sends people to when an AI client connects.
     if (url.pathname === "/sign-in") return signInPage();
-    if (url.pathname === "/consent") return consentPage();
+    if (url.pathname === "/consent") return consentPage(url, env);
     if (url.pathname.startsWith("/api/auth")) {
-      return auth.handler(request);
+      return createAuth(env, origin).handler(request);
     }
 
-    if (url.pathname === "/mcp") {
-      let tenant: TenantContext;
-      try {
-        tenant = await resolveTenantContext(request, env);
-      } catch (err) {
-        const message =
-          err instanceof UnauthorizedError ? err.message : "Unauthorized";
-        return unauthorizedResponse(origin, message);
-      }
-
-      const db = resolveTenantDb(env, tenant);
-      const embedder = createWorkersAiEmbedder(env.AI);
-      const skillsExt = await createTenantSkillsExtension(
-        env.SETTINGS,
-        tenant.orgId,
-      );
-      const handler = createMcpHandler(
-        () => createAppsServer(env, tenant, db, embedder, skillsExt),
-        { route: "/mcp" },
-      );
-      return handler(request, env, ctx);
-    }
+    if (url.pathname === "/mcp") return handleMcp(request, env, origin);
 
     if (url.pathname === "/health") {
       return Response.json({ status: "ok", service: "learn-mcp-step-16-v2" });

@@ -3,6 +3,11 @@ import { betterAuth } from "better-auth";
 import { jwt, organization } from "better-auth/plugins";
 import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
+import { MCP_SCOPES } from "./scopes.js";
+
+const IDENTITY_SCOPES = ["openid", "profile", "email", "offline_access"];
+/** Short, because a signed token can't be revoked before it expires. */
+const ACCESS_TOKEN_SECONDS = 15 * 60;
 
 export function createAuth(env: Env, baseUrl: string) {
   const db = new Kysely({
@@ -28,10 +33,34 @@ export function createAuth(env: Env, baseUrl: string) {
         allowDynamicClientRegistration: true,
         allowUnauthenticatedClientRegistration: true,
         // Claude and ChatGPT register themselves (DCR), so they can never be pre-linked
-        // to this /mcp resource. The resource must still be registered in oauthResource,
-        // and the issued token is still bound to it.
+        // to this /mcp resource. The issued token is still bound to it.
         enforcePerClientResources: false,
-        scopes: ["openid", "profile", "email", "offline_access"],
+        scopes: [...IDENTITY_SCOPES, ...MCP_SCOPES],
+        resources: [
+          {
+            identifier: `${baseUrl}/mcp`,
+            name: "Stockroom MCP server",
+            accessTokenTtl: ACCESS_TOKEN_SECONDS,
+            allowedScopes: [...IDENTITY_SCOPES, ...MCP_SCOPES],
+          },
+        ],
+        // createAuth runs per request on Workers: remember the seeded resource per isolate.
+        resourceSeedScope: "process",
+        // Bind each consent, and every token it produces, to one company.
+        postLogin: {
+          page: "/consent",
+          shouldRedirect: () => false,
+          consentReferenceId: async ({ user }) => {
+            const member = await env.AUTH_DB.prepare(
+              "SELECT organizationId FROM member WHERE userId = ?1 ORDER BY createdAt ASC LIMIT 1",
+            )
+              .bind(user.id)
+              .first<{ organizationId: string }>();
+            return member?.organizationId;
+          },
+        },
+        customAccessTokenClaims: ({ referenceId }): Record<string, string> =>
+          referenceId ? { org_id: referenceId } : {},
       }),
     ],
     databaseHooks: {

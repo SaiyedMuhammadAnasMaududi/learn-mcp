@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import schemaSql from "../migrations/0001_better_auth.sql?raw";
+import { schemaSql } from "./helpers.js";
 import type { DbTransaction, TenantDbExecutor } from "../src/db.js";
 import { parseOrderCsv, processImportBatch } from "../src/imports.js";
 

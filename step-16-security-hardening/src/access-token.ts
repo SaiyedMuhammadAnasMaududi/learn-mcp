@@ -1,85 +1,83 @@
+import type { AuthInfo } from "@modelcontextprotocol/server";
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from "jose";
 
-/**
- * Who an access token belongs to. `orgId` is set when the token was issued
- * for a specific company (opaque tokens carry it as `referenceId`).
- */
+/** The facts we trust from a verified access token. */
 export interface VerifiedAccessToken {
   userId: string;
-  orgId: string | null;
+  /** The company the user connected. Membership is still checked in the database. */
+  orgId: string;
+  clientId: string;
+  scopes: string[];
+  expiresAt: number;
 }
 
 /**
  * Verify a Bearer token issued by this Worker's Better Auth OAuth provider.
  *
- * Better Auth issues two kinds of access token:
- * - a signed JWT when the client asks for a resource (RFC 8707), which is
- *   what Claude and ChatGPT do: `resource=<this server>/mcp`. We check the
- *   signature against the public keys in D1, the issuer, the expiry, and that
- *   the audience is THIS server's /mcp, so a token for another server is refused;
- * - an opaque token otherwise, stored in D1 as a SHA-256 hash (never in plain
- *   text), which we look up by hashing what the caller sent.
+ * Only signed JWT access tokens are accepted. Better Auth issues one when the
+ * client names our /mcp as the `resource` (RFC 8707), which MCP requires. Without
+ * it Better Auth issues an opaque token bound to no server, so we refuse those.
  *
- * Returns null when the token is not valid.
+ * Returns null when any check fails.
  */
 export async function verifyAccessToken(
   token: string,
   env: Env,
   origin: string,
 ): Promise<VerifiedAccessToken | null> {
-  if (token.split(".").length === 3) return verifyJwt(token, env, origin);
-  return verifyOpaque(token, env);
-}
+  if (token.split(".").length !== 3) return null;
 
-async function verifyJwt(
-  token: string,
-  env: Env,
-  origin: string,
-): Promise<VerifiedAccessToken | null> {
-  const rows = await env.AUTH_DB.prepare("SELECT id, publicKey, alg, crv FROM jwks").all<{
+  const rows = await env.AUTH_DB.prepare("SELECT id, publicKey, alg FROM jwks").all<{
     id: string;
     publicKey: string;
     alg: string | null;
-    crv: string | null;
   }>();
+  if (rows.results.length === 0) return null;
   const keys = rows.results.map((row) => ({
     ...(JSON.parse(row.publicKey) as Record<string, unknown>),
     kid: row.id,
     ...(row.alg ? { alg: row.alg } : {}),
   }));
-  if (keys.length === 0) return null;
 
   try {
     const { payload } = await jwtVerify(token, createLocalJWKSet({ keys } as JSONWebKeySet), {
       issuer: `${origin}/api/auth`,
       audience: `${origin}/mcp`,
+      typ: "at+jwt", // an access token, never an ID token signed with the same key
+      requiredClaims: ["exp", "sub", "org_id", "client_id"],
     });
-    if (typeof payload.sub !== "string" || !payload.sub) return null;
-    return { userId: payload.sub, orgId: null };
+
+    // This server only: a token that also names another server could be replayed there.
+    const audiences = [payload.aud ?? []].flat();
+    if (!audiences.every((aud) => aud.startsWith(`${origin}/`))) return null;
+
+    const { sub, exp, org_id: orgId, client_id: clientId, scope } = payload;
+    if (!sub || !exp || typeof orgId !== "string" || !orgId || typeof clientId !== "string") {
+      return null;
+    }
+    return {
+      userId: sub,
+      orgId,
+      clientId,
+      scopes: typeof scope === "string" ? scope.split(" ").filter(Boolean) : [],
+      expiresAt: exp,
+    };
   } catch {
-    return null; // bad signature, wrong issuer or audience, or expired
+    return null; // bad signature, wrong issuer, audience or type, or expired
   }
 }
 
-async function verifyOpaque(token: string, env: Env): Promise<VerifiedAccessToken | null> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-  const hashed = btoa(String.fromCharCode(...new Uint8Array(digest)))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-
-  // Tests insert readable tokens like "tok-a"; only the test config turns that on.
-  const candidates = env.TEST_RAW_TOKENS === "1" ? [hashed, token] : [hashed];
-  for (const value of candidates) {
-    const row = await env.AUTH_DB.prepare(
-      "SELECT userId, referenceId, expiresAt FROM oauthAccessToken WHERE token = ?1 LIMIT 1",
-    )
-      .bind(value)
-      .first<{ userId: string | null; referenceId: string | null; expiresAt: string | null }>();
-    if (!row) continue;
-    if (!row.userId) return null;
-    if (row.expiresAt && new Date(row.expiresAt).getTime() <= Date.now()) return null;
-    return { userId: row.userId, orgId: row.referenceId };
-  }
-  return null;
+/**
+ * What the MCP SDK and our tools see. The raw token is left out on purpose, so
+ * no tool can pass it to another service.
+ */
+export function toAuthInfo(verified: VerifiedAccessToken, origin: string): AuthInfo {
+  return {
+    token: "redacted",
+    clientId: verified.clientId,
+    scopes: verified.scopes,
+    expiresAt: verified.expiresAt,
+    resource: new URL(`${origin}/mcp`),
+    resourceMetadataUrl: `${origin}/.well-known/oauth-protected-resource`,
+  };
 }

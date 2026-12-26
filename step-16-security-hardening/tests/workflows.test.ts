@@ -1,6 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import schemaSql from "../migrations/0001_better_auth.sql?raw";
+import { bearer, schemaSql } from "./helpers.js";
 
 async function callMcp(
   token: string,
@@ -11,7 +11,7 @@ async function callMcp(
   const response = await SELF.fetch("https://example.com/mcp", {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: await bearer(token),
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
     },

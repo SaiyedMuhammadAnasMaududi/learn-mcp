@@ -1,6 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import schemaSql from "../../migrations/0001_better_auth.sql?raw";
+import { bearer, schemaSql } from "../helpers.js";
 import { tenantKey, tenantObjectName } from "../../src/tenant.js";
 
 async function callMcp(
@@ -12,7 +12,7 @@ async function callMcp(
   const response = await SELF.fetch("https://example.com/mcp", {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: await bearer(token),
       "Content-Type": "application/json",
       Accept: "application/json, text/event-stream",
     },
@@ -141,7 +141,7 @@ describe("learn-mcp-step-07 cross-tenant isolation suite", () => {
 
   it("blocks switching to a company the user does not belong to", async () => {
     const res = await callMcp("tok-cross-org-attempt", 1, "tools/list");
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(403);
   });
 
   it("isolates KV settings between shared and enterprise companies and blocks member updates", async () => {
@@ -182,6 +182,6 @@ describe("learn-mcp-step-07 cross-tenant isolation suite", () => {
     expect(removed.result?.isError).not.toBe(true);
 
     const afterRemoval = await callMcp("tok-shared-member", 6, "tools/list");
-    expect(afterRemoval.status).toBe(401);
+    expect(afterRemoval.status).toBe(403);
   });
 });

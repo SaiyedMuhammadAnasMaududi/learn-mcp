@@ -1,7 +1,7 @@
 # Threat model: Stockroom MCP server (step 16)
 
 **Scope:** the `learn-mcp-step-16-v2` Worker and the stores it uses. **Reviewed:** 2026-12-26, before any hardening.
-**Status:** every risk below is open. Prompts 3 to 6 fix them, and prompt 7 adds each fix and the test that proves it.
+**Status:** R2 is fixed and R1 is partly fixed (prompt 3). The rest are open: prompts 4 to 6 fix them, and prompt 7 adds each fix and the test that proves it. The findings below describe the server as first reviewed.
 
 How each finding was checked:
 
@@ -85,6 +85,8 @@ Anyone can register an OAuth client without signing in. A test registered one ca
 
 **Direction:** show the registered client name as unverified, the redirect hostname and the real permissions. Prefer Client ID Metadata Documents and limit open registration.
 
+**After prompt 3:** the consent page shows the name as unverified, the redirect host and the real permissions (`tests/oauth-flow.test.ts`). Open: registration is still unlimited (R9).
+
 ### R2. Weak token checks and no scopes
 
 JWTs are checked for signature, issuer, audience and expiry. Opaque tokens (`src/access-token.ts`) are checked only for existence, a user and expiry: the code ignores which resource they were issued for, whether they were **revoked**, and their scopes. An opaque token with no expiry date never expires.
@@ -92,6 +94,8 @@ JWTs are checked for signature, issuer, audience and expiry. Opaque tokens (`src
 The only scopes are `openid`, `profile`, `email` and `offline_access`, so every token can call every tool its user's role allows. A JWT also carries no company, so a user in several companies always gets the oldest membership, not one they chose.
 
 **Direction:** check audience, revocation and expiry for both kinds, or refuse opaque tokens. Add read, write and admin scopes per tool, and bind the company to the token.
+
+**After prompt 3:** done, and tested in `tests/auth.test.ts`. Opaque tokens are refused. Left over: a signed token can't be revoked, so it works until it expires (15 minutes at most), although a removed member is still refused at once. A user in several companies is connected to the oldest one, because there is no company picker yet.
 
 ### R3. Public fallback secret
 
@@ -191,6 +195,8 @@ This is the most damaging failure, but today's defences are layered and sound. T
 ## Must fix before the first deploy
 
 **Sign-in doesn't work with the copied migration.** `migrations/0001_better_auth.sql` is older than the installed Better Auth 1.7.29. It lacks 3 tables, including `oauthResource`, and many columns, so sign-up and client registration both failed in a test. The live database was updated without a migration file being saved. The new v2 database needs a second migration, plus an `oauthResource` row for its own `/mcp` address. The tests didn't notice because they insert tokens directly and never sign in.
+
+**After prompt 3:** `migrations/0002_better_auth_1_7.sql` fixes this, and a test now signs in for real. The server registers its own `/mcp` address. The migration must still be applied to the remote v2 database before the first deploy.
 
 ## Out of scope
 

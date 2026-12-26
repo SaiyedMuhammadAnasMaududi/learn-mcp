@@ -116,20 +116,32 @@ export function signInPage(): Response {
   );
 }
 
-export function consentPage(): Response {
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+export async function consentPage(url: URL, env: Env): Promise<Response> {
+  // Anyone can register an app under any name, so show where the access really goes.
+  const client = await env.AUTH_DB.prepare("SELECT name FROM oauthClient WHERE clientId = ?1")
+    .bind(url.searchParams.get("client_id") ?? "")
+    .first<{ name: string | null }>();
+  const redirect = URL.parse(url.searchParams.get("redirect_uri") ?? "");
+  const name = escapeHtml((client?.name ?? "Unknown app").slice(0, 80));
+  const host = escapeHtml(redirect?.host || redirect?.protocol || "an unknown address");
+
   return page(
     "Allow access to Stockroom",
     `<h1>Allow access?</h1>
-     <p><b id="client">An app</b> wants to use Stockroom as you.</p>
+     <p>An app calling itself <b>${name}</b> wants to use Stockroom as you. We haven't verified that name.</p>
+     <p>Access will be sent to <b>${host}</b>. Choose Deny if you don't recognise this address.</p>
      <ul id="scopes"></ul>
-     <p>It will only see your own company's data, and you can disconnect it at any time.</p>
+     <p>It will only reach your own company's data, and never more than your role allows.</p>
      <button id="allow" type="button">Allow</button>
      <button id="deny" type="button" class="secondary">Deny</button>
      <div id="error" class="error" role="alert"></div>`,
     `
     const params = new URLSearchParams(location.search);
-    const labels = { openid: "Know who you are", profile: "See your name", email: "See your email address", offline_access: "Stay connected until you disconnect it" };
-    document.getElementById("client").textContent = "Your AI assistant (" + (params.get("client_id") || "unknown").slice(0, 12) + "…)";
+    const labels = { openid: "Know who you are", profile: "See your name", email: "See your email address", offline_access: "Stay connected until you disconnect it", "sales:read": "See orders, customers, reports and policies", "sales:write": "Create orders, imports and reports", "company:admin": "Change company settings, approve reports and remove members, if you are an admin" };
     for (const s of (params.get("scope") || "").split(" ").filter(Boolean)) {
       const li = document.createElement("li");
       li.textContent = labels[s] || s;
