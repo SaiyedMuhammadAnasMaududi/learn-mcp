@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getCompanySettings, ORDERS_DISABLED } from "./company-tools.js";
 import { confirmAction, confirmationInput, quote } from "./confirm.js";
 import type { TenantDbExecutor } from "./db.js";
+import { announceOrder } from "./events.js";
 import { createOrder, previewOrder } from "./sales.js";
 import { tenantObjectName, type TenantContext } from "./tenant.js";
 import { orderDate as orderDateSchema, quantity, recordId } from "./validation.js";
@@ -204,6 +205,7 @@ export function registerDraftTools(
         await stub.restoreDraft(draft);
         return { isError: true, content: [{ type: "text", text: result.error }] };
       }
+      await announceOrder(env, tenant, result);
 
       return {
         content: [

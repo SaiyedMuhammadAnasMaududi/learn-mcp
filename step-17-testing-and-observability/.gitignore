@@ -1,2 +1,4 @@
 # Built by `npm run build:widgets` (run by dev, test and deploy); never edit or commit it.
 src/generated/
+# The example holds no secrets; .dev.vars.tests itself stays ignored.
+!.dev.vars.tests.example

@@ -7,7 +7,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { confirmAction, confirmationInput } from "./confirm.js";
 import { WIDGET_HTML } from "./generated/widgets.js";
-import type { StoredReportMeta } from "./report-workflow.js";
+import { startReport, type StoredReportMeta } from "./report-workflow.js";
 import {
   createTenantEnvelope,
   tenantKey,
@@ -17,7 +17,7 @@ import { reportId } from "./validation.js";
 
 export const TASK_STATUS_URI = "ui://stockroom/task-status.html";
 
-function mapWorkflowStatusToMcpTask(
+export function mapWorkflowStatusToMcpTask(
   wfStatus: string,
 ): "working" | "input_required" | "completed" | "failed" | "cancelled" {
   switch (wfStatus) {
@@ -91,32 +91,17 @@ export function registerTaskTools(
       const taskId = `RPT-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
       const envelope = createTenantEnvelope(tenant);
 
-      const instance = await env.SALES_REPORT_WORKFLOW.create({
-        id: taskId,
-        params: { envelope, reportId: taskId, year },
-      });
-
-      const meta: StoredReportMeta = {
-        reportId: instance.id,
-        orgId: tenant.orgId,
-        year,
-        requestedBy: tenant.userId,
-        status: "running",
-      };
-      await env.SETTINGS.put(
-        tenantKey(tenant.orgId, "report", instance.id),
-        JSON.stringify(meta),
-      );
+      await startReport(env, envelope, taskId, year);
 
       return {
         content: [
           {
             type: "text",
-            text: `Started MCP task ${instance.id} for ${year} sales report.`,
+            text: `Started MCP task ${taskId} for ${year} sales report.`,
           },
         ],
         structuredContent: {
-          taskId: instance.id,
+          taskId,
           status: "working",
           year,
         },

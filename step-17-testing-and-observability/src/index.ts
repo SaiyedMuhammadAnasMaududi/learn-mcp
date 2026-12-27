@@ -22,7 +22,7 @@ import { resolveTenantDb, type TenantDbExecutor } from "./db.js";
 import { registerDraftTools } from "./draft-tools.js";
 import { createWorkersAiEmbedder, type Embedder } from "./embeddings.js";
 import {
-  emitDomainEvent,
+  announceOrder,
   handleEventQueue,
   registerEventTools,
   type EventQueueMessage,
@@ -226,10 +226,12 @@ export function createAppsServer(
     {
       title: "List Orders (Table View)",
       description:
-        "List sales orders for your active company and render an interactive orders table.",
+        "List sales orders for your active company, newest order date first, and render an interactive orders table. Filter by customer or by date (both ends included).",
       inputSchema: z.strictObject({
         customerId: recordId.optional(),
-        cursor: recordId.optional(),
+        startDate: orderDate.optional(),
+        endDate: orderDate.optional(),
+        cursor: recordId.optional().describe("nextCursor from the previous page."),
         limit: z.number().int().min(1).max(25).default(10),
       }),
       outputSchema: z.object({
@@ -362,15 +364,7 @@ export function createAppsServer(
       if (!result.ok) {
         return { isError: true, content: [{ type: "text", text: result.error }] };
       }
-      try {
-        await emitDomainEvent(env, tenant, "order.created", {
-          orderId: result.orderId,
-          totalCents: result.totalCents,
-        });
-      } catch {
-        // The order exists. Reporting a failure here would invite a duplicate.
-        console.error(JSON.stringify({ event: "event_not_queued", orderId: result.orderId }));
-      }
+      await announceOrder(env, tenant, result);
       return {
         content: [{ type: "text", text: `Created order ${result.orderId}.` }],
         structuredContent: {

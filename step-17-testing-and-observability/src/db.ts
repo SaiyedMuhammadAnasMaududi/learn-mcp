@@ -17,6 +17,11 @@ export function createHyperdriveExecutor(connectionString: string): TenantDbExec
     connectionString,
     max: 5,
   });
+  // Without a listener, a dropped idle connection becomes an uncaught error.
+  // The next query opens a new one, so logging it is enough.
+  pool.on("error", (error: Error & { code?: string }) =>
+    console.warn(JSON.stringify({ event: "db_idle_connection_lost", name: error.name, code: error.code })),
+  );
 
   return {
     async runInTenantTransaction<T>(

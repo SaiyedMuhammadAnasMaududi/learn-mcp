@@ -64,7 +64,7 @@ describe("learn-mcp-step-17-v2 Events extension & deduplication", () => {
   it("subscribes, delivers events once (deduplicating retries), and lists recent events", async () => {
     await callMcp("tok-ev", 1, "tools/call", {
       name: "subscribe_events",
-      arguments: { types: ["order.created", "sales.threshold_reached"] },
+      arguments: { types: ["order.created"] },
     });
 
     const msg = {

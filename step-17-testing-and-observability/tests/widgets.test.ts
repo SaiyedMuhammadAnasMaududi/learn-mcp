@@ -60,7 +60,7 @@ describe("learn-mcp-step-09 MCP Apps ui:// resources and linked tools", () => {
     ]);
   });
 
-  it("serves all three bundled React ui:// resources with mcp-app MIME type", async () => {
+  it("serves all four bundled React ui:// resources with mcp-app MIME type", async () => {
     const listed = await callMcp("tok-ui", 1, "resources/list");
     const uris = (listed.result.resources as Array<{ uri: string }>).map(
       (r) => r.uri,
@@ -70,14 +70,15 @@ describe("learn-mcp-step-09 MCP Apps ui:// resources and linked tools", () => {
         "ui://stockroom/orders-table.html",
         "ui://stockroom/sales-chart.html",
         "ui://stockroom/order-form.html",
+        "ui://stockroom/task-status.html",
       ]),
     );
 
-    const read = await callMcp("tok-ui", 2, "resources/read", {
-      uri: "ui://stockroom/orders-table.html",
-    });
-    expect(read.result.contents[0].mimeType).toBe("text/html;profile=mcp-app");
-    expect(read.result.contents[0].text).toContain("<!doctype html>");
+    for (const uri of uris.filter((u) => u.startsWith("ui://"))) {
+      const read = await callMcp("tok-ui", 2, "resources/read", { uri });
+      expect(read.result.contents[0].mimeType).toBe("text/html;profile=mcp-app");
+      expect(read.result.contents[0].text).toContain("<!doctype html>");
+    }
   });
 
   it("links list_orders, get_sales_summary, and open_order_form to their ui:// resources", async () => {

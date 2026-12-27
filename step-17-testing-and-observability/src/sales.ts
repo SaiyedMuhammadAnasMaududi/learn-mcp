@@ -38,7 +38,10 @@ export async function listOrders(
     }
     if (filter.cursor) {
       params.push(filter.cursor);
-      conditions.push(`o.id < $${params.length}`);
+      // The cursor is the last order on the previous page. Dates repeat, so the ID breaks ties.
+      conditions.push(
+        `(o.order_date, o.id) < (SELECT order_date, id FROM orders WHERE org_id = $1 AND id = $${params.length})`,
+      );
     }
 
     params.push(filter.limit + 1);
@@ -50,7 +53,7 @@ export async function listOrders(
       LEFT JOIN order_items oi ON oi.org_id = o.org_id AND oi.order_id = o.id
       WHERE ${conditions.join(" AND ")}
       GROUP BY o.id, o.customer_id, c.name, o.order_date, o.status
-      ORDER BY o.id DESC
+      ORDER BY o.order_date DESC, o.id DESC
       LIMIT $${params.length}
     `;
 

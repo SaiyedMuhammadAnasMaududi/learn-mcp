@@ -6,3 +6,8 @@ DATABASE_URL=postgresql://stockroom_app:password@ep-shared.us-east-2.aws.neon.te
 ENTERPRISE_DATABASE_URL=postgresql://stockroom_app:password@ep-enterprise.us-east-2.aws.neon.tech/neondb?sslmode=require
 CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://stockroom_app:password@ep-shared.us-east-2.aws.neon.tech/neondb?sslmode=require
 CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE=postgresql://stockroom_app:password@ep-enterprise.us-east-2.aws.neon.tech/neondb?sslmode=require
+# Only for `npm run evals` (see evals/README.md). The Worker never uses these.
+ANTHROPIC_API_KEY=your-key-from-platform.claude.com
+EVAL_SERVER_URL=https://learn-mcp-step-17-v2.your-subdomain.workers.dev
+EVAL_USER_EMAIL=evals@example.com
+EVAL_USER_PASSWORD=a-long-random-password

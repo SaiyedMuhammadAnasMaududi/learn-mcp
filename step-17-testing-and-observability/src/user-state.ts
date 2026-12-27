@@ -12,7 +12,7 @@ export interface DraftOrder {
   updatedAt: string;
 }
 
-export type EventType = "order.created" | "sales.threshold_reached";
+export type EventType = "order.created";
 
 export interface DomainEvent {
   id: string;
@@ -136,10 +136,7 @@ export class UserState extends DurableObject<Env> {
   }
 
   async getSubscriptions(): Promise<EventType[]> {
-    return (await this.ctx.storage.get<EventType[]>(SUBS_KEY)) ?? [
-      "order.created",
-      "sales.threshold_reached",
-    ];
+    return (await this.ctx.storage.get<EventType[]>(SUBS_KEY)) ?? ["order.created"];
   }
 
   async recordEvent(event: DomainEvent): Promise<{ deduplicated: boolean }> {

@@ -10,7 +10,7 @@ import {
 import type { DomainEvent, EventType } from "./user-state.js";
 import { envelopeSchema } from "./validation.js";
 
-const EVENT_TYPES = ["order.created", "sales.threshold_reached"] as const;
+const EVENT_TYPES = ["order.created"] as const;
 
 const eventMessageSchema = z.object({
   envelope: envelopeSchema,
@@ -46,6 +46,23 @@ export async function emitDomainEvent(
     event,
   } satisfies EventQueueMessage);
   return event;
+}
+
+/** Tell the user about an order that was just saved. */
+export async function announceOrder(
+  env: Env,
+  tenant: TenantContext,
+  order: { orderId: string; totalCents: number },
+): Promise<void> {
+  try {
+    await emitDomainEvent(env, tenant, "order.created", {
+      orderId: order.orderId,
+      totalCents: order.totalCents,
+    });
+  } catch {
+    // The order exists. Reporting a failure here would invite a duplicate.
+    console.error(JSON.stringify({ event: "event_not_queued", orderId: order.orderId }));
+  }
 }
 
 export async function deliverEventMessage(
@@ -98,7 +115,7 @@ export function registerEventTools(
     {
       title: "Subscribe to Sales Events",
       description:
-        "Choose which domain events ('order.created', 'sales.threshold_reached') you want to receive.",
+        "Choose which events you want to receive. 'order.created' is sent when you create an order or submit a draft; pass an empty list to turn events off. Bulk imports don't send events: use get_import_status.",
       inputSchema: z.strictObject({
         types: z.array(z.enum(EVENT_TYPES)).max(EVENT_TYPES.length),
       }),

@@ -63,12 +63,43 @@ export async function searchSalesPolicy(
   };
 }
 
+/**
+ * Give products their search vector the first time someone searches. Nothing
+ * else creates them, and a product without one can never be found.
+ */
+async function indexNewProducts(
+  db: TenantDbExecutor,
+  embedder: Embedder,
+  orgId: string,
+): Promise<void> {
+  const products = await forTenant(db, orgId, (tx) =>
+    tx.query(
+      `SELECT id, name, COALESCE(description, '') AS description
+       FROM products WHERE org_id = $1 AND embedding IS NULL
+       ORDER BY id LIMIT ${EMBED_BATCH}`,
+      [orgId],
+    ),
+  );
+  if (products.length === 0) return;
+  // Outside a transaction, so no database connection waits on Workers AI.
+  const vectors = await embedder.embed(products.map((p) => `${p.name}. ${p.description}`));
+  await forTenant(db, orgId, (tx) =>
+    tx.query(
+      `UPDATE products p SET embedding = v.embedding::vector
+       FROM unnest($2::text[], $3::text[]) AS v(id, embedding)
+       WHERE p.org_id = $1 AND p.id = v.id`,
+      [orgId, products.map((p) => p.id), vectors.map(toPgVectorLiteral)],
+    ),
+  );
+}
+
 export async function findProducts(
   db: TenantDbExecutor,
   embedder: Embedder,
   orgId: string,
   query: string,
 ): Promise<Array<{ id: string; sku: string; name: string; description: string; similarity: number }>> {
+  await indexNewProducts(db, embedder, orgId);
   const [queryVec] = await embedder.embed([query]);
   const literal = toPgVectorLiteral(queryVec);
 

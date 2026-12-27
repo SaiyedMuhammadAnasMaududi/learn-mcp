@@ -7,7 +7,12 @@
     "dev": "npm run build:widgets && cf dev",
     "build": "npm run build:widgets && cf build",
     "deploy": "npm run build:widgets && cf deploy",
-    "test": "npm run build:widgets && vitest run",
+    "test": "npm run build:widgets && vitest run && vitest run --mode integration",
+    "test:unit": "npm run build:widgets && vitest run",
+    "test:integration": "npm run build:widgets && vitest run --mode integration",
+    "evals": "node --experimental-strip-types evals/run.ts",
+    "evals:check": "node --experimental-strip-types evals/check.ts",
+    "evals:sheet": "node --experimental-strip-types evals/manual-sheet.ts",
     "typecheck": "npm run build:widgets && cf workers types && tsc",
     "build:widgets": "node --experimental-strip-types scripts/build-widgets.ts",
     "db:migrate": "node --experimental-strip-types db/migrate.ts",
@@ -31,6 +36,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
     "@cloudflare/vite-plugin": "2.2.3",
     "@cloudflare/vitest-plugin": "1.13.2",
     "@types/node": "24.19.4",

@@ -77,7 +77,7 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
                     COALESCE(SUM(oi.quantity * oi.unit_price_cents), 0)::bigint AS revenue_cents
              FROM orders o
              LEFT JOIN order_items oi ON oi.org_id = o.org_id AND oi.order_id = o.id
-             WHERE o.org_id = $1 AND EXTRACT(YEAR FROM o.order_date) = $2`,
+             WHERE o.org_id = $1 AND EXTRACT(YEAR FROM o.order_date) = $2 AND o.status <> 'cancelled'`,
             [envelope.orgId, year],
           ),
         );
@@ -113,6 +113,33 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
   }
 }
 
+/**
+ * Save the report as running, then start it. In the other order, a fast report's
+ * "waiting_approval" could be overwritten, and nobody could ever approve it.
+ */
+export async function startReport(
+  env: Env,
+  envelope: TenantEnvelope,
+  reportId: string,
+  year: number,
+): Promise<void> {
+  const key = tenantKey(envelope.orgId, "report", reportId);
+  const meta: StoredReportMeta = {
+    reportId,
+    orgId: envelope.orgId,
+    year,
+    requestedBy: envelope.userId,
+    status: "running",
+  };
+  await env.SETTINGS.put(key, JSON.stringify(meta));
+  try {
+    await env.SALES_REPORT_WORKFLOW.create({ id: reportId, params: { envelope, reportId, year } });
+  } catch (error) {
+    await env.SETTINGS.delete(key); // nothing is running, so don't say it is
+    throw error;
+  }
+}
+
 export function registerWorkflowTools(
   server: McpServer,
   env: Env,
@@ -138,31 +165,16 @@ export function registerWorkflowTools(
       const reportId = `RPT-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
       const envelope = createTenantEnvelope(tenant);
 
-      const instance = await env.SALES_REPORT_WORKFLOW.create({
-        id: reportId,
-        params: { envelope, reportId, year },
-      });
-
-      const meta: StoredReportMeta = {
-        reportId: instance.id,
-        orgId: tenant.orgId,
-        year,
-        requestedBy: tenant.userId,
-        status: "running",
-      };
-      await env.SETTINGS.put(
-        tenantKey(tenant.orgId, "report", instance.id),
-        JSON.stringify(meta),
-      );
+      await startReport(env, envelope, reportId, year);
 
       return {
         content: [
           {
             type: "text",
-            text: `Started sales report Workflow ${instance.id} for year ${year}.`,
+            text: `Started sales report Workflow ${reportId} for year ${year}.`,
           },
         ],
-        structuredContent: { runId: instance.id, year, status: "running" },
+        structuredContent: { runId: reportId, year, status: "running" },
       };
     },
   );
