@@ -10,6 +10,8 @@
     "test": "npm run build:widgets && vitest run && vitest run --mode integration",
     "test:unit": "npm run build:widgets && vitest run",
     "test:integration": "npm run build:widgets && vitest run --mode integration",
+    "check:architecture": "bash scripts/check-architecture.sh",
+    "check:architecture:test": "bash scripts/test-architecture.sh",
     "evals": "node --experimental-strip-types evals/run.ts",
     "evals:check": "node --experimental-strip-types evals/check.ts",
     "evals:sheet": "node --experimental-strip-types evals/manual-sheet.ts",

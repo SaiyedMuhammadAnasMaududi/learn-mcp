@@ -1,0 +1,2 @@
+# Bash refuses Windows line endings, so keep these as they are in every clone.
+*.sh text eol=lf
