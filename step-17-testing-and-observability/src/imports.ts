@@ -6,6 +6,7 @@ import { insertAudit } from "./audit.js";
 import { confirmAction, confirmationInput } from "./confirm.js";
 import { forTenant, resolveTenantDb, type TenantDbExecutor } from "./db.js";
 import { createOrderIn } from "./sales.js";
+import { errorType, logEvent, withSpan } from "./telemetry.js";
 import { createTenantEnvelope, type TenantContext } from "./tenant.js";
 import { envelopeSchema, importId, orderDate, quantity, recordId } from "./validation.js";
 
@@ -212,11 +213,10 @@ export function registerImportTools(
       const BATCH_SIZE = 10;
       for (let i = 0; i < parsed.rows.length; i += BATCH_SIZE) {
         const chunk = parsed.rows.slice(i, i + BATCH_SIZE);
-        await env.ORDER_IMPORTS.send({
-          envelope,
-          importId,
-          rows: chunk,
-        } satisfies ImportQueueMessage);
+        const message: ImportQueueMessage = { envelope, importId, rows: chunk };
+        await withSpan("queue.send", { "queue.name": "order-imports", "org.id": tenant.orgId }, () =>
+          env.ORDER_IMPORTS.send(message),
+        );
       }
 
       return {
@@ -309,15 +309,25 @@ export async function handleImportQueue(
     // Queue messages are input too. A malformed one never gets better, so drop it.
     const parsed = importMessageSchema.safeParse(message.body);
     if (!parsed.success) {
-      console.error(JSON.stringify({ event: "import_message_invalid", id: message.id }));
+      logEvent("error", "import_message_invalid", { messageId: message.id });
       message.ack();
       continue;
     }
+    const { envelope, importId, rows } = parsed.data;
+    const about = {
+      requestId: envelope.requestId, orgId: envelope.orgId, userId: envelope.userId,
+      importId, rows: rows.length, attempt: message.attempts,
+    };
+    const started = Date.now();
     try {
-      const tier = await currentTier(env, parsed.data.envelope.orgId);
-      await processImportBatch(env, resolveTenantDb(env, { tier }), parsed.data);
+      const done = await withSpan("queue.process", { "queue.name": "order-imports", "org.id": envelope.orgId }, async () => {
+        const tier = await currentTier(env, envelope.orgId);
+        return processImportBatch(env, resolveTenantDb(env, { tier }), parsed.data);
+      });
+      logEvent("log", "import_batch", { ...about, ...done, durationMs: Date.now() - started });
       message.ack();
-    } catch {
+    } catch (error) {
+      logEvent("error", "import_batch_failed", { ...about, errorType: errorType(error) });
       message.retry(); // after the last retry it goes to the dead-letter queue
     }
   }
@@ -373,6 +383,8 @@ export async function closeFailedImports(
   for (const message of batch.messages) {
     const parsed = importMessageSchema.safeParse(message.body);
     if (parsed.success) {
+      const { envelope, importId, rows } = parsed.data;
+      logEvent("error", "import_gave_up", { requestId: envelope.requestId, orgId: envelope.orgId, importId, rows: rows.length });
       const tier = await currentTier(env, parsed.data.envelope.orgId);
       await recordFailedRows(resolveTenantDb(env, { tier }), parsed.data);
     }

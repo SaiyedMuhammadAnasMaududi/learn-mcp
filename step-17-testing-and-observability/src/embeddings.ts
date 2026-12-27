@@ -1,3 +1,5 @@
+import { withSpan } from "./telemetry.js";
+
 export const EMBEDDING_DIMENSIONS = 1024;
 
 export interface Embedder {
@@ -13,9 +15,9 @@ export function createWorkersAiEmbedder(ai: Ai): Embedder {
       if (texts.length === 0) {
         return [];
       }
-      const res = (await ai.run("@cf/baai/bge-m3", { text: texts })) as {
-        data?: number[][];
-      };
+      const res = (await withSpan("ai.embed", { "ai.texts": texts.length }, () =>
+        ai.run("@cf/baai/bge-m3", { text: texts }),
+      )) as { data?: number[][] };
       const vectors = res.data ?? [];
       for (const v of vectors) {
         if (v.length !== EMBEDDING_DIMENSIONS) {

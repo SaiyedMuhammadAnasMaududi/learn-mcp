@@ -7,6 +7,8 @@ export interface TenantContext {
   userId: string;
   role: "admin" | "owner" | "member";
   tier: TenantTier;
+  /** Follows one request into its logs, queue messages and Workflows. */
+  requestId?: string;
 }
 
 export interface TenantEnvelope {
@@ -53,7 +55,7 @@ export function tenantObjectName(orgId: string, userId?: string): string {
 
 export function createTenantEnvelope(
   tenant: TenantContext,
-  requestId = crypto.randomUUID(),
+  requestId: string = tenant.requestId ?? crypto.randomUUID(),
 ): TenantEnvelope {
   return {
     orgId: tenant.orgId,

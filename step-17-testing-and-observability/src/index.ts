@@ -28,7 +28,7 @@ import {
   type EventQueueMessage,
 } from "./events.js";
 import { WIDGET_HTML } from "./generated/widgets.js";
-import { guardTools, type Caller } from "./guard.js";
+import { guardTools, logToolCall, type Caller } from "./guard.js";
 import {
   closeFailedImports,
   handleImportQueue,
@@ -52,6 +52,7 @@ import {
   getCompanyPlaybook,
   saveCompanyPlaybook,
 } from "./skills.js";
+import { logEvent } from "./telemetry.js";
 import {
   authenticate,
   ForbiddenError,
@@ -88,9 +89,7 @@ export function createAppsServer(
   protectToolResults(server);
   // Every tool below needs its scopes from TOOL_SCOPES.
   enforceToolScopes(server, (tool) =>
-    console.warn(
-      JSON.stringify({ event: "scope_refused", orgId: tenant.orgId, actor: tenant.userId, clientId: caller.clientId, tool }),
-    ),
+    logToolCall(tenant, caller.clientId, { tool, result: "denied", errorType: "insufficient_scope" }),
   );
 
   if (skillsExt) {
@@ -474,7 +473,7 @@ function authErrorResponse(
   message: string,
   options: { error?: "invalid_token" | "insufficient_scope"; scopes?: string[] } = {},
 ): Response {
-  console.warn(JSON.stringify({ event: "auth_refused", status, error: options.error }));
+  logEvent("warn", "auth_refused", { status, errorType: options.error });
   const challenge = [
     `resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
     ...(options.error ? [`error="${options.error}"`] : []),
@@ -503,7 +502,7 @@ async function handleMcp(
         scopes: DEFAULT_SCOPES,
       });
     }
-    tenant = await resolveTenantContext(verified, env);
+    tenant = { ...(await resolveTenantContext(verified, env)), requestId: crypto.randomUUID() };
   } catch (err) {
     if (err instanceof UnauthorizedError) {
       return authErrorResponse(origin, 401, err.message, {

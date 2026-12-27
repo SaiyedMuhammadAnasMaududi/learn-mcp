@@ -7,7 +7,8 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { confirmAction, confirmationInput } from "./confirm.js";
 import { WIDGET_HTML } from "./generated/widgets.js";
-import { startReport, type StoredReportMeta } from "./report-workflow.js";
+import { withSpan } from "./telemetry.js";
+import { reportRunStatus, startReport, type StoredReportMeta } from "./report-workflow.js";
 import {
   createTenantEnvelope,
   tenantKey,
@@ -144,8 +145,7 @@ export function registerTaskTools(
         };
       }
 
-      const instance = await env.SALES_REPORT_WORKFLOW.get(taskId);
-      const wfStatus = await instance.status();
+      const wfStatus = await reportRunStatus(env, taskId);
       // KV reads can lag by up to a minute; a finished Workflow's output is authoritative.
       const report =
         wfStatus.status === "complete" && wfStatus.output && typeof wfStatus.output === "object"
@@ -216,8 +216,7 @@ export function registerTaskTools(
         };
       }
 
-      const instance = await env.SALES_REPORT_WORKFLOW.get(taskId);
-      const { status } = await instance.status();
+      const { status } = await reportRunStatus(env, taskId);
       if (["complete", "errored", "terminated"].includes(status)) {
         return {
           isError: true,
@@ -232,7 +231,9 @@ export function registerTaskTools(
         ...confirmation,
       });
       if (!check.confirmed) return check.result;
-      await instance.terminate();
+      await withSpan("workflow.terminate", { "workflow.id": taskId, "org.id": tenant.orgId }, async () =>
+        (await env.SALES_REPORT_WORKFLOW.get(taskId)).terminate(),
+      );
       await env.SETTINGS.put(
         tenantKey(tenant.orgId, "report", taskId),
         JSON.stringify({ ...meta, status: "cancelled" }),

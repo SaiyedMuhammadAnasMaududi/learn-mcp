@@ -1,3 +1,4 @@
+import { errorType, logEvent } from "./telemetry.js";
 import { forTenant, type DbTransaction, type TenantDbExecutor } from "./db.js";
 
 /** Who did what, when, and how it ended. IDs only: no names, emails, arguments or results. */
@@ -31,15 +32,13 @@ export async function insertAudit(tx: DbTransaction, entry: AuditEntry): Promise
 }
 
 /**
- * Write to the log line first, then the database. A failed write never undoes
- * or hides the tool's result, but it is logged so someone can notice.
+ * Save what a person did. A failed write never undoes or hides the tool's
+ * result, but it is logged so someone can notice.
  */
 export async function recordAudit(db: TenantDbExecutor, entry: AuditEntry): Promise<void> {
-  console.log(JSON.stringify({ event: "tool_call", ...entry }));
   try {
     await forTenant(db, entry.orgId, (tx) => insertAudit(tx, entry));
   } catch (error) {
-    const { name, code } = (error ?? {}) as { name?: string; code?: string };
-    console.error(JSON.stringify({ event: "audit_write_failed", tool: entry.tool, name, code }));
+    logEvent("error", "audit_write_failed", { orgId: entry.orgId, tool: entry.tool, errorType: errorType(error) });
   }
 }

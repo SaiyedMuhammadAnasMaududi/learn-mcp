@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { checkAuthority } from "./authority.js";
+import { errorType, logEvent, withSpan } from "./telemetry.js";
 import {
   createTenantEnvelope,
   tenantObjectName,
@@ -41,10 +42,10 @@ export async function emitDomainEvent(
     createdAt: new Date().toISOString(),
     payload,
   };
-  await env.SALES_EVENTS.send({
-    envelope: createTenantEnvelope(tenant),
-    event,
-  } satisfies EventQueueMessage);
+  const message: EventQueueMessage = { envelope: createTenantEnvelope(tenant), event };
+  await withSpan("queue.send", { "queue.name": "sales-events", "org.id": tenant.orgId }, () =>
+    env.SALES_EVENTS.send(message),
+  );
   return event;
 }
 
@@ -59,9 +60,11 @@ export async function announceOrder(
       orderId: order.orderId,
       totalCents: order.totalCents,
     });
-  } catch {
+  } catch (error) {
     // The order exists. Reporting a failure here would invite a duplicate.
-    console.error(JSON.stringify({ event: "event_not_queued", orderId: order.orderId }));
+    logEvent("error", "event_not_queued", {
+      requestId: tenant.requestId, orgId: tenant.orgId, orderId: order.orderId, errorType: errorType(error),
+    });
   }
 }
 
@@ -91,10 +94,16 @@ export async function handleEventQueue(
   env: Env,
 ): Promise<void> {
   for (const message of batch.messages) {
+    const { envelope, event } = message.body ?? {};
+    const about = { requestId: envelope?.requestId, orgId: envelope?.orgId, eventId: event?.id, attempt: message.attempts };
     try {
-      await deliverEventMessage(env, message.body);
+      const sent = await withSpan("queue.process", { "queue.name": "sales-events", "org.id": envelope?.orgId }, () =>
+        deliverEventMessage(env, message.body),
+      );
+      logEvent("log", "event_delivery", { ...about, ...sent });
       message.ack();
-    } catch {
+    } catch (error) {
+      logEvent("error", "event_delivery_failed", { ...about, errorType: errorType(error) });
       message.retry(); // one failing message must not hold back the others
     }
   }

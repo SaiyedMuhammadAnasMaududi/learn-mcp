@@ -10,6 +10,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { requireSecret } from "./secrets.js";
+import { withErrorType } from "./telemetry.js";
 import { tenantObjectName, type TenantContext } from "./tenant.js";
 
 /** Long enough to read and type, short enough that an old confirmation is useless. */
@@ -98,10 +99,10 @@ function canShowForm(ctx: ServerContext): boolean {
 
 const refuse = (reason: string): ConfirmationOutcome => ({
   confirmed: false,
-  result: {
-    isError: true,
-    content: [{ type: "text", text: `Nothing was changed. ${reason}` }],
-  },
+  result: withErrorType<TextResult>(
+    { isError: true, content: [{ type: "text", text: `Nothing was changed. ${reason}` }] },
+    "not_confirmed",
+  ),
 });
 
 const INVALID =

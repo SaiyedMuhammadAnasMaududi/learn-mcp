@@ -6,6 +6,7 @@ import { Kysely } from "kysely";
 import { D1Dialect } from "kysely-d1";
 import { MCP_SCOPES } from "./scopes.js";
 import { requireSecret } from "./secrets.js";
+import { logEvent } from "./telemetry.js";
 
 const IDENTITY_SCOPES = ["openid", "profile", "email", "offline_access"];
 /** Short, because a signed token can't be revoked before it expires. */
@@ -15,7 +16,7 @@ const HOUR = 60 * 60;
 /** Better Auth can put an email in a message and user records in the details: log neither. */
 function safeLog(level: string, message: string): void {
   const text = String(message).replace(/\S+@\S+/g, "[email]");
-  console.log(JSON.stringify({ event: "auth", level, message: text }));
+  logEvent("log", "auth", { level, message: text });
 }
 
 export function createAuth(env: Env, baseUrl: string) {

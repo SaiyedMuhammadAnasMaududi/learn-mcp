@@ -6,7 +6,12 @@ export default defineConfig({
     compatibilityDate: "2026-12-27",
     entrypoint: "src/index.ts",
     observability: {
-      enabled: true,
+      // OAuth puts one-time codes in URLs, so URLs are stored without them.
+      redactQueryString: true,
+      // Our own JSON lines only. Invocation logs copy each request's details, and
+      // the trace already shows its status and timing.
+      logs: { enabled: true, headSamplingRate: 1, invocationLogs: false },
+      traces: { enabled: true, headSamplingRate: 1 },
     },
     triggers: [
       triggers.queue({

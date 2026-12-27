@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { errorType, logEvent, withErrorType } from "./telemetry.js";
 
 // Claude passes only a tool's text content to the model; ChatGPT also reads
 // structuredContent. The MCP spec says a tool that returns structuredContent
@@ -39,14 +40,16 @@ function withJsonText(result: unknown): unknown {
 function internalError(tool: string, error: unknown): ToolResultLike {
   const reference = crypto.randomUUID();
   // The message can quote someone's data, so log only the kind of error.
-  const { name, code } = (error ?? {}) as { name?: string; code?: string };
-  console.error(JSON.stringify({ event: "tool_error", reference, tool, name, code }));
-  return {
-    isError: true,
-    content: [
-      { type: "text", text: `Something went wrong on our side. Quote reference ${reference} for help.` },
-    ],
-  };
+  logEvent("error", "tool_error", { reference, tool, errorType: errorType(error) });
+  return withErrorType(
+    {
+      isError: true,
+      content: [
+        { type: "text", text: `Something went wrong on our side. Quote reference ${reference} for help.` },
+      ],
+    },
+    "internal",
+  );
 }
 
 export function protectToolResults(server: McpServer): void {

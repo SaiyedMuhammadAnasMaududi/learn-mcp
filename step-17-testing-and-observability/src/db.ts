@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { errorType, logEvent, withSpan } from "./telemetry.js";
 import type { TenantContext } from "./tenant.js";
 
 export interface DbTransaction {
@@ -12,45 +13,55 @@ export interface TenantDbExecutor {
   ): Promise<T>;
 }
 
-export function createHyperdriveExecutor(connectionString: string): TenantDbExecutor {
+/** "INSERT import_rows": enough to recognise a query, with no values in it. */
+export function describeQuery(sql: string): string {
+  const [, verb = "SQL"] = /^\s*(\w+)/.exec(sql) ?? [];
+  const [, table = ""] = /\b(?:FROM|INTO|UPDATE)\s+([a-z_]+)/i.exec(sql) ?? [];
+  return `${verb.toUpperCase()} ${table}`.trim();
+}
+
+export function createHyperdriveExecutor(connectionString: string, tier = "shared"): TenantDbExecutor {
   const pool = new Pool({
     connectionString,
     max: 5,
   });
   // Without a listener, a dropped idle connection becomes an uncaught error.
   // The next query opens a new one, so logging it is enough.
-  pool.on("error", (error: Error & { code?: string }) =>
-    console.warn(JSON.stringify({ event: "db_idle_connection_lost", name: error.name, code: error.code })),
-  );
+  pool.on("error", (error) => logEvent("warn", "db_idle_connection_lost", { errorType: errorType(error) }));
 
   return {
     async runInTenantTransaction<T>(
       orgId: string,
       fn: (tx: DbTransaction) => Promise<T>,
     ): Promise<T> {
-      const client = await pool.connect();
-      try {
-        await client.query("BEGIN");
-        await client.query("SELECT set_config('app.tenant_id', $1, true)", [
-          orgId,
-        ]);
+      return withSpan("db.transaction", { "org.id": orgId, "db.tier": tier }, async () => {
+        const client = await withSpan("db.connect", {}, () => pool.connect());
+        try {
+          await client.query("BEGIN");
+          await client.query("SELECT set_config('app.tenant_id', $1, true)", [
+            orgId,
+          ]);
 
-        const tx: DbTransaction = {
-          async query(sql: string, params: unknown[] = []) {
-            const res = await client.query(sql, params);
-            return res.rows as Record<string, unknown>[];
-          },
-        };
+          const tx: DbTransaction = {
+            async query(sql: string, params: unknown[] = []) {
+              return withSpan("db.query", { "db.query.summary": describeQuery(sql) }, async (add) => {
+                const res = await client.query(sql, params);
+                add({ "db.response.returned_rows": res.rows.length });
+                return res.rows as Record<string, unknown>[];
+              });
+            },
+          };
 
-        const result = await fn(tx);
-        await client.query("COMMIT");
-        return result;
-      } catch (err) {
-        await client.query("ROLLBACK");
-        throw err;
-      } finally {
-        client.release();
-      }
+          const result = await fn(tx);
+          await client.query("COMMIT");
+          return result;
+        } catch (err) {
+          await client.query("ROLLBACK");
+          throw err;
+        } finally {
+          client.release();
+        }
+      });
     },
   };
 }
@@ -74,7 +85,7 @@ export function resolveTenantDb(
     );
   }
 
-  return createHyperdriveExecutor(conn);
+  return createHyperdriveExecutor(conn, tenant.tier);
 }
 
 export async function forTenant<T>(

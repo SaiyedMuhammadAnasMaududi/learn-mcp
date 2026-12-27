@@ -9,6 +9,7 @@ import { z } from "zod";
 import { checkAuthority, currentTier } from "./authority.js";
 import { confirmAction, confirmationInput } from "./confirm.js";
 import { forTenant, resolveTenantDb } from "./db.js";
+import { errorType, logEvent, withSpan } from "./telemetry.js";
 import {
   createTenantEnvelope,
   tenantKey,
@@ -52,6 +53,19 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
 > {
   async run(event: WorkflowEvent<ReportWorkflowParams>, step: WorkflowStep) {
     const { envelope, reportId, year } = event.payload;
+    const about = { requestId: envelope.requestId, orgId: envelope.orgId, reportId };
+    // Every step runs in here, so a failing try is logged and each step has a span.
+    const observed = <T>(name: string, work: () => Promise<T>) => async (): Promise<T> => {
+      const started = Date.now();
+      try {
+        const value = await withSpan("workflow.step", { "workflow.step": name, "org.id": envelope.orgId }, work);
+        logEvent("log", "report_step", { ...about, step: name, durationMs: Date.now() - started });
+        return value;
+      } catch (error) {
+        logEvent("error", "report_step_failed", { ...about, step: name, errorType: errorType(error) });
+        throw error;
+      }
+    };
     const save = (meta: Pick<StoredReportMeta, "status" | "summary" | "stoppedReason">) =>
       this.env.SETTINGS.put(
         tenantKey(envelope.orgId, "report", reportId),
@@ -67,7 +81,7 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
 
     const summary: ReportSummary = await step.do(
       "compute-annual-summary",
-      async (): Promise<ReportSummary> => {
+      observed("compute-annual-summary", async (): Promise<ReportSummary> => {
         await requireAuthority(envelope.userId, "member");
         const db = resolveTenantDb(this.env, { tier: await currentTier(this.env, envelope.orgId) });
         // If the query fails, the step fails and retries. It must never report zero sales.
@@ -87,13 +101,13 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
           revenue_cents: Number(row.revenue_cents),
           year,
         };
-      },
+      }),
     );
 
-    await step.do("save-awaiting-approval", async () => {
+    await step.do("save-awaiting-approval", observed("save-awaiting-approval", async () => {
       await requireAuthority(envelope.userId, "member");
       await save({ status: "waiting_approval", summary });
-    });
+    }));
 
     const approval = await step.waitForEvent<ReportApprovalPayload>(
       "wait-for-approval",
@@ -103,11 +117,11 @@ export class SalesReportWorkflow extends WorkflowEntrypoint<
       },
     );
 
-    await step.do("publish-report", async () => {
+    await step.do("publish-report", observed("publish-report", async () => {
       // Publishing is the approver's action, so their role now is what counts.
       await requireAuthority(approval.payload.approvedBy, "admin");
       await save({ status: "published", summary });
-    });
+    }));
 
     return { reportId, status: "published", summary };
   }
@@ -133,11 +147,22 @@ export async function startReport(
   };
   await env.SETTINGS.put(key, JSON.stringify(meta));
   try {
-    await env.SALES_REPORT_WORKFLOW.create({ id: reportId, params: { envelope, reportId, year } });
+    await withSpan("workflow.create", { "workflow.id": reportId, "org.id": envelope.orgId }, () =>
+      env.SALES_REPORT_WORKFLOW.create({ id: reportId, params: { envelope, reportId, year } }),
+    );
   } catch (error) {
     await env.SETTINGS.delete(key); // nothing is running, so don't say it is
     throw error;
   }
+}
+
+/** Where a report's Workflow is now. */
+export function reportRunStatus(env: Env, reportId: string): Promise<InstanceStatus> {
+  return withSpan("workflow.status", { "workflow.id": reportId }, async (add) => {
+    const status = await (await env.SALES_REPORT_WORKFLOW.get(reportId)).status();
+    add({ "workflow.status": status.status });
+    return status;
+  });
 }
 
 export function registerWorkflowTools(
@@ -211,8 +236,7 @@ export function registerWorkflowTools(
         };
       }
 
-      const instance = await env.SALES_REPORT_WORKFLOW.get(runId);
-      const wfStatus = await instance.status();
+      const wfStatus = await reportRunStatus(env, runId);
       // KV reads can lag by up to a minute; a finished Workflow's output is authoritative.
       const report =
         wfStatus.status === "complete" && wfStatus.output && typeof wfStatus.output === "object"
@@ -304,10 +328,12 @@ export function registerWorkflowTools(
       if (!check.confirmed) return check.result;
 
       const instance = await env.SALES_REPORT_WORKFLOW.get(runId);
-      await instance.sendEvent({
-        type: "report-approved",
-        payload: { approvedBy: tenant.userId, orgId: tenant.orgId },
-      });
+      await withSpan("workflow.send_event", { "workflow.id": runId, "org.id": tenant.orgId }, () =>
+        instance.sendEvent({
+          type: "report-approved",
+          payload: { approvedBy: tenant.userId, orgId: tenant.orgId },
+        }),
+      );
 
       return {
         content: [
