@@ -1,4 +1,4 @@
-Not deployed yet. After the deploy, replace this line with the live `/mcp` URL.
+https://learn-mcp-step-17-v2.anas-fde.workers.dev/mcp
 
 # Step 17: testing, evals and observability
 
@@ -6,6 +6,7 @@ Not deployed yet. After the deploy, replace this line with the live `/mcp` URL.
 - Evals: [evals/README.md](evals/README.md)
 - Logs and traces: [OBSERVABILITY.md](OBSERVABILITY.md)
 - Boundaries: [ARCHITECTURE.md](ARCHITECTURE.md)
+- CI: [.github/workflows/step-17.yml](../.github/workflows/step-17.yml) runs the architecture check, the typecheck and all the tests on every push. It needs two repository secrets, `TEST_DATABASE_URL` and `TEST_ENTERPRISE_DATABASE_URL`, and fails without them.
 
 ## Proof that the architecture check works
 

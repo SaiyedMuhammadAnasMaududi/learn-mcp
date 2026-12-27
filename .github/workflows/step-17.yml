@@ -1,0 +1,61 @@
+# Tests and the architecture check for step 17, on every push to any branch.
+# It never deploys, and it holds no Cloudflare login.
+name: Step 17
+
+on: push
+
+# The jobs only read the code, so a hijacked package can't write to the repo.
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: step-17-testing-and-observability
+
+env:
+  CI: "true"
+
+jobs:
+  checks:
+    name: Architecture, types and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # Actions are pinned to a commit, because a tag can be moved to other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # First, because it needs no install: a crossed boundary fails in seconds.
+      - name: Architecture check
+        run: bash scripts/check-architecture.sh
+      - name: Test the architecture check itself
+        run: bash scripts/test-architecture.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-17-testing-and-observability/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:unit
+
+  integration:
+    name: Integration and tenant isolation tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-17-testing-and-observability/package-lock.json
+      - run: npm ci
+      # Real SQL on the Neon branch that only the tests use. Without these two
+      # secrets the run fails, because a skipped isolation test looks like a pass.
+      - run: npm run test:integration
+        env:
+          TEST_DATABASE_URL: ${{ secrets.TEST_DATABASE_URL }}
+          TEST_ENTERPRISE_DATABASE_URL: ${{ secrets.TEST_ENTERPRISE_DATABASE_URL }}

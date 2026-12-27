@@ -50,9 +50,11 @@ Each is one line of JSON from `src/telemetry.ts`.
 | `event_not_queued` | An order was saved but its event wasn't sent | error |
 | `report_step`, `report_step_failed` | A step of the sales report ended, or failed | log, error |
 | `audit_write_failed` | The call worked but its audit row wasn't saved | error |
-| `db_idle_connection_lost` | A spare database connection dropped. The next query opens a new one | warn |
+| `db_idle_connection_lost` | A spare database connection dropped. The next query opens a new one. Normal about 10 seconds after a report's steps | warn |
 
 **Following work into the background:** a tool call's `requestId` is copied into its queue messages and Workflow. Search for that one `requestId` to see the call, each import batch and each report step together. (Cloudflare's own `$metadata.requestId` is different: it covers one Worker run only.)
+
+**A report's lines arrive late.** Cloudflare stores a Workflow's log lines only when the run ends or wakes up, so a report waiting for approval has no `report_step` lines in the stored logs yet. Use its trace, the live tail, or `npx cf workflows instances get <reportId> --workflow-name generate-sales-report-step-17-v2`, which lists every step and its result.
 
 ## Reading a trace
 
@@ -81,7 +83,7 @@ What to look for:
 | Every tool returns "Something went wrong" | `tool_error` lines. A Postgres code starting `28` means a wrong password; `53` means the Neon project is over its limits |
 | Nobody can sign in | `auth` lines. If `BETTER_AUTH_SECRET` is missing or weak, sign-in stops on purpose |
 | An import stays on "queued" | `import_batch` for its `importId`. If there is none, look at the queue in the dashboard; if it repeats as `import_batch_failed`, use its `errorType` |
-| A report never becomes ready | `report_step_failed` for its `reportId`, then the Workflow's own page in the dashboard |
+| A report never becomes ready | The Workflow's own steps (command above). `report_step_failed` may not be stored until the run ends |
 | "Not ready to approve" right after starting a report | Normal for up to a minute, because KV can be a minute behind |
 | An order has no event | `event_not_queued`, then `event_delivery` with its `requestId`. Bulk imports never send events |
 | The model stopped using a tool | Count `tool_call` by `tool` over time, then rerun the evals. Logs can't show a tool that was never chosen |
@@ -97,19 +99,25 @@ npx cf observability tail --worker learn-mcp-step-17-v2 \
   --filters '{"filterCombination":"and","filters":[{"key":"errorType","type":"string","operation":"exists"}]}'
 ```
 
-Calls, results and slowest 5% per tool, for the last 24 hours (Git Bash):
+How many calls, and how they ended, per tool for the last 24 hours (Git Bash):
 
 ```bash
 NOW=$(date +%s000)
 npx cf o11y telemetry query --query-id adhoc --preview \
   --timeframe-from $((NOW - 86400000)) --timeframe-to $NOW \
-  --view calculations --ignore-series \
+  --view calculations --ignore-series --parameters-limit 100 \
   --parameters-filters '[{"key":"$metadata.service","type":"string","operation":"eq","value":"learn-mcp-step-17-v2"},{"key":"event","type":"string","operation":"eq","value":"tool_call"}]' \
-  --parameters-calculations '[{"operator":"count"},{"operator":"p95","key":"durationMs","keyType":"number"}]' \
+  --parameters-calculations '[{"operator":"count"}]' \
   --parameters-group-bys '[{"type":"string","value":"tool"},{"type":"string","value":"result"}]'
 ```
 
-To see single lines, use `--view events --limit 20` and leave out the calculations and group-bys. To follow one request, filter on `requestId`.
+For speed, add `{"operator":"p95","key":"durationMs","keyType":"number"}` to the calculations: 95% of calls were faster than that number. Don't count failures that way, because calls refused before they ran have no `durationMs` and disappear from the table. Without `--parameters-limit`, only 10 rows come back.
+
+To see single lines, use `--view events --limit 20` and leave out the calculations and group-bys. Keep a filter on `event` (`"operation":"exists"` for all of them), or trace spans fill the list. To follow one request, filter on `requestId`.
+
+To see one trace, take `$metadata.traceId` from a log line and filter on that key instead, with `--view events --limit 200`. Each span has a `name`, `startTime`, `durationMS` and `parentSpanId`.
+
+The live tail can take up to 30 seconds to connect. Wait for "Connected" before you make the call you want to see.
 
 Who did what in one company (the database hides every other company):
 
