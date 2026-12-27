@@ -1,0 +1,2 @@
+# Built by `npm run build:widgets` (run by dev, test and deploy); never edit or commit it.
+src/generated/
